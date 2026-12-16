@@ -6,7 +6,7 @@
 # the parent / feature / epic / classification (area + iteration) / kind
 # Out-ConsoleGridView pickers. All read-only — no `az` writes happen here.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # Azure DevOps caps System.Title at 255 characters across the stock Agile /
 # Scrum / CMMI / Basic process templates. Read-AzDevOpsTitle enforces this cap

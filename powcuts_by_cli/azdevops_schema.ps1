@@ -7,7 +7,7 @@
 # az-Initialize-AzDevOpsSchema (introspect via `az boards work-item type show`),
 # az-Test-AzDevOpsSchema (validate cached schema against live org).
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # ---------------------------------------------------------------------------
 # Local field-schema config

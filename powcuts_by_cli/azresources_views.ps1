@@ -27,7 +27,7 @@
 # say whose rows they are showing.
 #
 # Depends on azresources_data.ps1 and localhost_viewer.ps1; loaded by
-# powcuts_home.ps1 after both.
+# azure_powcuts_home.ps1 after both.
 
 $script:AzResourcesViewStaleSeconds = 86400   # a day: past this the status line nudges a re-sync
 $script:AzResourcesViewSyncHint     = "Run 'az-Sync-AzResources' to refresh."

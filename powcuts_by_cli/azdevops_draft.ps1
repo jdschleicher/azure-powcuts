@@ -25,7 +25,7 @@
 #
 # The draft persists at <cache>/draft.json (project-segmented like the rest of
 # the cache), so a brain dump survives across shells until it's published or
-# cleared. Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master
+# cleared. Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master
 # docstring.
 
 $script:AzDevOpsDraftFileName = 'draft.json'

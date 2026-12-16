@@ -3,7 +3,7 @@
 # ============================================================================
 # az-Show-AzDevOpsDigest: a compact, non-blocking summary of recent Azure
 # DevOps activity, printed on shell open (see the guarded call at the tail of
-# powcuts_home.ps1) so a fresh terminal shows what's moved since the cache last
+# azure_powcuts_home.ps1) so a fresh terminal shows what's moved since the cache last
 # refreshed — without the user running any command.
 #
 # Cache-only: reads the active project's hierarchy.json directly (raw JSON) so
@@ -12,7 +12,7 @@
 # azdevops_views.ps1) drops. No `az` calls, no new sync. Silent no-op when the
 # cache is absent so first-run and not-configured shells print nothing.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # Requirement-tier types whose open, commented items surface in the "open
 # stories with comments" section. Superset of $script:AzDevOpsRequirementTypes

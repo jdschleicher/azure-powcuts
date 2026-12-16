@@ -8,7 +8,7 @@
 # the same flat $env:AZ_DEVOPS_ORG / AZ_PROJECT / AZ_AREA / AZ_ITERATION env
 # vars they already read.
 #
-# Profile shape (set in $profile, AFTER bashcuts is sourced):
+# Profile shape (set in $profile, AFTER azure-powcuts is sourced):
 #
 #   $global:AzDevOpsProjectMap = @{
 #       ProjectABC = @{
@@ -653,7 +653,7 @@ function az-Find-AzDevOpsProject {
 
 # ---------------------------------------------------------------------------
 # Auto-hydrate on shell startup. Runs once when this file is dot-sourced from
-# powcuts_home.ps1. Silent + no `az devops configure` round-trip (-Quiet
+# azure_powcuts_home.ps1. Silent + no `az devops configure` round-trip (-Quiet
 # -SkipConfigure) so a fresh terminal stays fast and quiet; users who want
 # `az boards` defaults pinned for the current shell run az-Use-AzDevOpsProject
 # (or az-Connect-AzDevOps) explicitly.

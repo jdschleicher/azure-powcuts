@@ -8,7 +8,7 @@
 # Backed by ~/.bashcuts-az-devops-app/cache/{areas,iterations}.json with a
 # live `az boards iteration/area` fallback when the cache is missing.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # In-session memo for resolved Area/Iteration classification trees. Keyed by
 # "<active-project>|<Kind>" so a multi-project shell keeps separate entries.

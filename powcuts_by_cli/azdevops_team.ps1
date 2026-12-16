@@ -39,7 +39,7 @@
 # (Format-AzDevOpsMentionAnchor) are the two places to revisit if a tagged
 # teammate does not receive a notification.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 $script:AzDevOpsTeamEnvVar     = 'AZ_TEAM'
 $script:AzDevOpsTeamCacheFile  = 'team.json'

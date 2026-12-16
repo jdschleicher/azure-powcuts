@@ -5,7 +5,7 @@
 # schema/) and the WIQL query defaults seeded into config/queries/. Pure
 # plumbing — no public az-* functions live here.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # ---------------------------------------------------------------------------
 # Single hidden parent folder under $HOME that contains every AzDevOps state

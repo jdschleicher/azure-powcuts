@@ -8,10 +8,10 @@
 #
 # Discovery: tab-tab on `az-Open-` in any pwsh session.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 function o-az-devops-openers {
-	Start-Process "$path_to_bashcuts\powcuts_by_cli\azdevops_openers.ps1"
+	Start-Process (Join-Path $PSScriptRoot 'azdevops_openers.ps1')
 } 	
 
 

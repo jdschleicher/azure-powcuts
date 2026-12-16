@@ -6,7 +6,7 @@
 # pickers from azdevops_create_pickers.ps1, then calls
 # `az boards work-item create` and links the chosen parent.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 function Invoke-AzDevOpsWorkItemCreate {
     # Wraps `az boards work-item create --type <Type> ...` so the orchestrator

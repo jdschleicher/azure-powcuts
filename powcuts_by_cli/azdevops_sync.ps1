@@ -7,7 +7,7 @@
 # on-shell-open refresh that spawns a detached, hidden pwsh when the cache has
 # gone stale).
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # ---------------------------------------------------------------------------
 # Sync helpers — extracted so az-Sync-AzDevOpsCache stays a small orchestrator
@@ -529,7 +529,7 @@ function Get-AzDevOpsPlatform {
 # ---------------------------------------------------------------------------
 # On-open background refresh
 #
-# Start-AzDevOpsBackgroundSync runs on shell open (invoked from powcuts_home.ps1
+# Start-AzDevOpsBackgroundSync runs on shell open (invoked from azure_powcuts_home.ps1
 # after every azdevops_*.ps1 file is dot-sourced, so the active-project cache
 # path resolves correctly). It keeps the foreground gate cheap — opt-out env
 # var, az present, stale/missing cache, no active lock — then spawns a detached,

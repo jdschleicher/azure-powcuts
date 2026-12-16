@@ -22,7 +22,7 @@
 # Public functions:
 #   az-Start-AzResourceViewer [-Port] [-NoBrowser]
 #
-# Loaded by powcuts_home.ps1 after localhost_viewer.ps1, azresources_data.ps1,
+# Loaded by azure_powcuts_home.ps1 after localhost_viewer.ps1, azresources_data.ps1,
 # and azresources_views.ps1.
 
 $script:AzResourcesViewerDefaultPort  = 8771      # the daily viewer owns 8770
