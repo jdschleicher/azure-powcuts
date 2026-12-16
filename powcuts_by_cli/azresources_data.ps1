@@ -36,7 +36,7 @@
 #   az-Sync-AzResources [-Tile <name>] [-AllApps]  - refresh every tile, or just one
 #
 # Depends on Invoke-AzDevOpsAzJson (azdevops_db.ps1) and
-# Write-LocalViewerTileCache (localhost_viewer.ps1); loaded by powcuts_home.ps1
+# Write-LocalViewerTileCache (localhost_viewer.ps1); loaded by azure_powcuts_home.ps1
 # after both.
 
 $script:AzResourcesAppDirName  = '.bashcuts-az-resources-app'

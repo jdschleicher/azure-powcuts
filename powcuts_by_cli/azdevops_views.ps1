@@ -7,7 +7,7 @@
 # (Show-AzDevOpsRows, Read-AzDevOpsJsonCache, formatters, URL builders) lives
 # here and is shared across the views.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # ---------------------------------------------------------------------------
 # Grid presentation helpers
@@ -2009,7 +2009,7 @@ function az-Show-CurrentSprint {
 # (ol-Show-OutlookDay), guarded on Register-OutlookDaySection so neither module
 # hard-depends on the other: when the Outlook module isn't loaded the guard
 # skips registration with no error. outlook_agenda.ps1 is dot-sourced before
-# this file in powcuts_home.ps1 so the registry exists at this point.
+# this file in azure_powcuts_home.ps1 so the registry exists at this point.
 #
 # The section is a today-slice of the assigned cache - active items in the
 # current iteration, sorted by Priority then most-recently-changed. Strictly

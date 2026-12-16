@@ -10,7 +10,7 @@
 # no Epic-first drill-down), ranks the hits, and pipes them into the same
 # grid picker + post-selection dispatcher the az-Show-* views use.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 # ---------------------------------------------------------------------------
 # Interactive hierarchy drill-down

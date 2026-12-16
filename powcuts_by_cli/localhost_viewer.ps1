@@ -20,7 +20,7 @@
 # only a port, so no caller can bind 0.0.0.0 / a public interface through it.
 #
 # Depends on Test-WpfIsWindows from pow_common.ps1 (Open-LocalViewerBrowser).
-# Loaded by powcuts_home.ps1 after pow_common.ps1 and BEFORE any viewer file
+# Loaded by azure_powcuts_home.ps1 after pow_common.ps1 and BEFORE any viewer file
 # that calls these helpers.
 
 $script:LocalViewerLoopbackAddress  = '127.0.0.1'

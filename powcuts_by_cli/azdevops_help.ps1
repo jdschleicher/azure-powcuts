@@ -10,7 +10,7 @@
 # The function name 'az-help' intentionally deviates from CLAUDE.md's
 # Verb-Noun approved-verb mandate. Trade-off accepted (per issue #83):
 # short, memorable, 'az-h<Tab>' lands directly on it. Dot-sourcing (which
-# is how powcuts_home.ps1 loads these files) does NOT emit the approved-
+# is how azure_powcuts_home.ps1 loads these files) does NOT emit the approved-
 # verb warning that Import-Module would, so there is no runtime warning
 # to suppress. Do not "correct" the name back to az-Show-AzDevOpsHelp -
 # that rename is explicitly rejected.
@@ -22,8 +22,9 @@
 # Falls back to a Format-Table dump when ConsoleGuiTools is unavailable.
 # ---------------------------------------------------------------------------
 
-$script:AzDevOpsHelpRepoBlobUrl    = 'https://github.com/jdschleicher/bashcuts/blob/main'
+$script:AzDevOpsHelpRepoBlobUrl    = 'https://github.com/jdschleicher/azure-powcuts/blob/main'
 $script:AzDevOpsHelpDiagramPath    = 'docs/azure-devops-diagrams.md'
+# Catalog issue numbers predate the move out of bashcuts, so they resolve there.
 $script:AzDevOpsHelpIssueUrlPrefix = 'https://github.com/jdschleicher/bashcuts/issues'
 
 $script:AzDevOpsHelpPhases = @(

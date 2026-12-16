@@ -29,7 +29,7 @@
 # Like pow_timer.ps1 this is PowerShell-only - the Windows balloon reminder and
 # the non-blocking key poll have no bash counterpart.
 #
-# Loaded by powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
+# Loaded by azure_powcuts_home.ps1. See azdevops_auth.ps1 for the master docstring.
 
 $script:UnplannedStoryTitlePrefix       = 'Unplanned Work'
 $script:UnplannedTitleDash              = "$([char]0x2014)"            # em dash

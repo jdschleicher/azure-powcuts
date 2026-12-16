@@ -27,7 +27,7 @@
 # localhost_viewer.ps1; this file supplies the daily viewer's CSP, cache
 # location, tiles, and routes.
 #
-# Loaded by powcuts_home.ps1 after localhost_viewer.ps1. See azdevops_auth.ps1
+# Loaded by azure_powcuts_home.ps1 after localhost_viewer.ps1. See azdevops_auth.ps1
 # for the master docstring.
 
 $script:AzDevOpsDailyViewerDefaultPort     = 8770
