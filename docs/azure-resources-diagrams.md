@@ -1,6 +1,6 @@
 # Azure Resource Viewer — Mermaid Diagrams
 
-Visual reference for the Azure / Entra footprint shortcuts (Epic #265) in `powcuts_by_cli/azresources_data.ps1` (fetch + tenant-keyed cache), `azresources_views.ps1` (terminal `az-Show-Az*` views), `azresources_viewer.ps1` (localhost server), the shared `localhost_viewer.ps1` plumbing, and the `azure-viewer/` front-end. Sibling of [`azure-devops-diagrams.md`](azure-devops-diagrams.md).
+Visual reference for the Azure / Entra footprint shortcuts ([Epic #265](https://github.com/jdschleicher/bashcuts/issues/265)) in `powcuts_by_cli/azresources_data.ps1` (fetch + tenant-keyed cache), `azresources_views.ps1` (terminal `az-Show-Az*` views), `azresources_viewer.ps1` (localhost server), the shared `localhost_viewer.ps1` plumbing, and the `azure-viewer/` front-end. Sibling of [`azure-devops-diagrams.md`](azure-devops-diagrams.md).
 
 - [1. High-level data flow](#1-high-level-data-flow)
 - [2. `az-Sync-AzResources` — per-tile fetch and cache write](#2-az-sync-azresources--per-tile-fetch-and-cache-write)
