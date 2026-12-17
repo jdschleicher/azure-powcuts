@@ -1,5 +1,7 @@
 # Azure DevOps PowerShell Refactor — Split Plan
 
+> **Historical.** This refactor was completed in bashcuts before the code moved here. Paths such as `powcuts_home.ps1` and `.az_bashcuts` refer to that repo.
+
 ## Scope
 
 Only `powcuts_by_cli/azdevops_workitems.ps1` is in scope. The other AzDevOps files are reasonable:

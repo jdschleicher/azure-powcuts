@@ -25,7 +25,7 @@ How the public surface, the local cache, and the `az` CLI relate. Read-only cons
 ```mermaid
 flowchart LR
     subgraph User["User session ($profile)"]
-        Profile["powcuts_home.ps1<br/>dot-sources azdevops_*.ps1"]
+        Profile["azure_powcuts_home.ps1<br/>dot-sources azdevops_*.ps1"]
         EnvVars["$env:AZ_USER_EMAIL<br/>$env:AZ_AREA<br/>$env:AZ_ITERATION<br/>$env:AZ_TEAM<br/>(org/project come from<br/>az devops configure --defaults)"]
     end
 
@@ -657,7 +657,7 @@ Helpers introduced for this flow (CLAUDE.md "extract repeated branches" + "name 
 
 ## 11. `Start-AzDevOpsBackgroundSync` — silent on-open refresh
 
-Runs on every shell open — invoked from `powcuts_home.ps1` after all `azdevops_*.ps1` files are dot-sourced, so `Get-AzDevOpsActiveProjectSlug` is defined and the staleness check targets the active project's cache. A cheap foreground gate decides whether to spawn a detached, hidden `pwsh` running `az-Sync-AzDevOpsCache`. The network auth check is intentionally left to the child (`az-Sync-AzDevOpsCache` → `Assert-AzDevOpsAuthOrAbort`) so the interactive prompt is never blocked by a smoke query. The child inherits `AZ_DEVOPS_AUTOSYNC_CHILD`, so its own profile load skips re-spawning — no cascade.
+Runs on every shell open — invoked from `azure_powcuts_home.ps1` after all `azdevops_*.ps1` files are dot-sourced, so `Get-AzDevOpsActiveProjectSlug` is defined and the staleness check targets the active project's cache. A cheap foreground gate decides whether to spawn a detached, hidden `pwsh` running `az-Sync-AzDevOpsCache`. The network auth check is intentionally left to the child (`az-Sync-AzDevOpsCache` → `Assert-AzDevOpsAuthOrAbort`) so the interactive prompt is never blocked by a smoke query. The child inherits `AZ_DEVOPS_AUTOSYNC_CHILD`, so its own profile load skips re-spawning — no cascade.
 
 ```mermaid
 flowchart TD
@@ -688,7 +688,7 @@ Private helpers:
 - `Test-AzDevOpsAutoSyncLockActive` → `$true` when the lock is younger than the TTL
 - `Get-AzDevOpsPlatform` → `'Windows' | 'Posix' | 'Unknown'` (retained — still used by `azdevops_schema.ps1`)
 
-**Sibling on-open behavior:** after this background-sync gate, `powcuts_home.ps1` also invokes `Invoke-AzDevOpsStartupDigest` to print `az-Show-AzDevOpsDigest` — a cache-only activity summary (new comments, new items this week, open commented stories). It makes no `az` calls, is a silent no-op when the hierarchy cache is absent, and honors the `$env:AZ_DEVOPS_NO_DIGEST` opt-out. Its helper graph is in Diagram 13.
+**Sibling on-open behavior:** after this background-sync gate, `azure_powcuts_home.ps1` also invokes `Invoke-AzDevOpsStartupDigest` to print `az-Show-AzDevOpsDigest` — a cache-only activity summary (new comments, new items this week, open commented stories). It makes no `az` calls, is a silent no-op when the hierarchy cache is absent, and honors the `$env:AZ_DEVOPS_NO_DIGEST` opt-out. Its helper graph is in Diagram 13.
 
 ---
 
