@@ -418,6 +418,114 @@ Describe 'Azure DevOps REST transport' {
         }
     }
 
+    Context 'organization and project resolution' {
+
+        It 'falls back to the active project map entry when the env vars are unset' {
+            $env:AZ_DEVOPS_ORG = $null
+            $env:AZ_PROJECT    = $null
+
+            function Get-AzDevOpsActiveProjectConfig {
+                @{ Org = 'https://dev.azure.com/fromMap'; Project = 'Map Proj' }
+            }
+
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/x'
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                $Uri -eq 'https://dev.azure.com/fromMap/Map%20Proj/_apis/x?api-version=7.1'
+            }
+        }
+
+        It 'prefers the env vars over the project map' {
+            function Get-AzDevOpsActiveProjectConfig {
+                @{ Org = 'https://dev.azure.com/fromMap'; Project = 'Map Proj' }
+            }
+
+            $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/x'
+
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                $Uri -eq 'https://dev.azure.com/contoso/Project%20ABC/_apis/x?api-version=7.1'
+            }
+        }
+    }
+
+    Context 'spinner' {
+
+        BeforeEach {
+            Mock Start-CommonConsoleSpinner {
+                'fake-spinner'
+            }
+
+            Mock Stop-CommonConsoleSpinner { }
+        }
+
+        It 'wraps the request in the shared spinner when it is enabled' {
+            Mock Test-CommonSpinnerEnabled {
+                $true
+            }
+
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/x?ids=1'
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke Start-CommonConsoleSpinner -Times 1 -Exactly -ParameterFilter {
+                $Message -eq 'GET _apis/x'
+            }
+            Should -Invoke Stop-CommonConsoleSpinner -Times 1 -Exactly
+        }
+
+        It 'starts no spinner when BASHCUTS_NO_SPINNER is set' {
+            $env:BASHCUTS_NO_SPINNER = '1'
+
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/x'
+
+            $result.ExitCode | Should -Be 0
+            Should -Invoke Start-CommonConsoleSpinner -Times 0 -Exactly
+        }
+    }
+
+    Context 'nothing in the REST section writes to disk or runs at load' {
+
+        BeforeAll {
+            $dbPath      = Join-Path $script:CliDir 'azdevops_db.ps1'
+            $tokens      = $null
+            $parseErrors = $null
+
+            $script:DbAst = [System.Management.Automation.Language.Parser]::ParseFile($dbPath, [ref]$tokens, [ref]$parseErrors)
+        }
+
+        It 'calls no file-writing command from a REST function' {
+            $writeCommandPattern = '^(Set-Content|Add-Content|Out-File|New-Item|Export-.+|Tee-Object|Start-Transcript)$'
+            $restFunctionPattern = 'AzDevOpsRest|AzDevOpsTransport'
+
+            $restFunctions = $script:DbAst.FindAll({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -match $restFunctionPattern
+                }, $true)
+
+            $writeCalls = foreach ($restFunction in $restFunctions) {
+                $restFunction.FindAll({
+                        param($node)
+                        $node -is [System.Management.Automation.Language.CommandAst] -and "$($node.GetCommandName())" -match $writeCommandPattern
+                    }, $true)
+            }
+
+            @($restFunctions).Count | Should -BeGreaterThan 10
+            @($writeCalls).Count | Should -Be 0
+            ($restFunctions.Extent.Text -join "`n") | Should -Not -Match '\[System\.IO\.File\]'
+        }
+
+        It 'has only function definitions and assignments at the top level' {
+            $topLevelStatements = $script:DbAst.EndBlock.Statements
+
+            $unexpected = $topLevelStatements | Where-Object {
+                $_ -isnot [System.Management.Automation.Language.FunctionDefinitionAst] -and
+                $_ -isnot [System.Management.Automation.Language.AssignmentStatementAst]
+            }
+
+            @($unexpected).Count | Should -Be 0
+        }
+    }
+
     Context 'the token never leaks' {
 
         It 'keeps the token out of the echo and the envelope on success' {
@@ -465,7 +573,15 @@ Describe 'Azure DevOps REST transport' {
             $recorded | Should -Not -Match ([regex]::Escape($script:TestToken))
         }
 
-        It 'writes nothing to the cache folders' {
+        It 'writes nothing to the cache folders on a <Name> response' -ForEach @(
+            @{ Name = 'successful'; Code = 200; Type = 'application/json' }
+            @{ Name = 'rejected (401)'; Code = 401; Type = 'application/json' }
+            @{ Name = 'sign-in page'; Code = 203; Type = 'text/html' }
+        ) {
+            Mock Invoke-WebRequest {
+                New-TestResponse -StatusCode $Code -ContentType $Type
+            }
+
             $snapshotBefore = Get-TestCacheSnapshot
 
             $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
