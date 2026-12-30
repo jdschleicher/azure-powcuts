@@ -939,6 +939,19 @@ graph LR
     Identity[Get-AzDevOpsIdentity]:::priv
     ConfDef[Get-AzDevOpsConfiguredDefaults]:::priv
 
+    %% REST transport, opt-in via $env:AZ_DEVOPS_TRANSPORT (azdevops_db.ps1)
+    RestJson[Invoke-AzDevOpsRestJson]:::priv
+    Transport[Get-AzDevOpsTransport]:::priv
+    RestToken[Get-AzDevOpsRestToken]:::priv
+    RestScope[Get-AzDevOpsRestScope]:::priv
+    RestHeader[New-AzDevOpsRestAuthHeader]:::priv
+    RestMask[Hide-AzDevOpsRestSecret]:::priv
+    RestUrl[Join-AzDevOpsRestUrl]:::priv
+    RestHint[Get-AzDevOpsRestStatusHint]:::priv
+    RestFail[New-AzDevOpsRestFailure]:::priv
+    RestErrMsg[Get-AzDevOpsRestErrorMessage]:::priv
+    RestSend[Send-AzDevOpsRestRequest]:::priv
+
     %% Query echo helpers (azdevops_db.ps1)
     CmdDisp[Format-AzDevOpsCommandDisplay]:::priv
     CmdHead[Get-AzDevOpsCommandHeadline]:::priv
@@ -1177,6 +1190,7 @@ graph LR
 
     %% I/O sinks
     Az[(az CLI)]:::io
+    RestApi[(Azure DevOps REST API)]:::io
     FS[(cache files)]:::io
 
     Connect --> C1 --> TCli
@@ -1261,6 +1275,17 @@ graph LR
     AzJson --> EchoLn
     AzJson --> ConvNative
     AzJson --> Spinner --> Az
+    RestJson --> Transport
+    RestJson --> RestToken
+    RestJson --> RestScope --> ActCfg
+    RestJson --> RestFail --> EchoLn
+    RestJson --> RestUrl
+    RestJson --> RestHeader
+    RestJson --> RestMask --> RestHeader
+    RestJson --> RestHint
+    RestJson --> RestErrMsg
+    RestJson --> EchoLn
+    RestJson --> Spinner --> RestSend --> RestApi
     InvokeDS --> Stderr1
     InvokeDS --> DStatus
     InvokeDS --> StderrW --> LogFn
