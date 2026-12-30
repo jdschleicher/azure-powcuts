@@ -36,6 +36,7 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 - Private helpers are `Verb-Noun` with a domain prefix on the noun (`Get-AzDevOpsPlatform`). They may use unapproved verbs.
 - `az-help` is an intentional exception. Don't rename it.
 - Don't rename the cache folders `~/.bashcuts-az-devops-app/` and `~/.bashcuts-az-resources-app/`, or `BASHCUTS_NO_SPINNER`. Existing users depend on them.
+- Don't change the profile block markers `# >>> azure-powcuts >>>` / `# <<< azure-powcuts <<<` in `azdevops_setup.ps1`. Setup finds its block in existing users' profiles by them.
 
 ### Code Style Mandates
 
@@ -139,6 +140,7 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 ```
 .
 ├── azure_powcuts_home.ps1              # Entry point: loads powcuts_by_cli/ in order, then runs the startup hooks
+├── setup.ps1                           # `pwsh ./setup.ps1` — loads the suite and runs az-Initialize-AzurePowcuts
 ├── README.md                           # End-user setup and usage guide
 ├── CLAUDE.md                           # This file
 ├── powcuts_by_cli/
@@ -160,6 +162,7 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 │   ├── azdevops_schema.ps1             # Per-org field-schema cache
 │   ├── azdevops_openers.ps1            # az-Open-* file and folder openers
 │   ├── azdevops_projects.ps1           # Multi-project map and switcher
+│   ├── azdevops_setup.ps1              # az-Initialize-AzurePowcuts: guided setup that writes the managed $profile block
 │   ├── azdevops_help.ps1               # az-help walkthrough
 │   ├── localhost_viewer.ps1            # Shared 127.0.0.1 viewer plumbing (listener, CSP headers, tile cache)
 │   ├── daily_viewer.ps1                # Daily viewer backend (port 8770)
@@ -183,6 +186,7 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 │   └── refactor/azdevops-split-plan.md # Historical
 ├── tests/
 │   ├── check_parse.ps1                 # Fails on any .ps1 syntax error
+│   ├── azdevops_setup.Tests.ps1        # URL parsing and profile-block rewrite
 │   └── no_readonly_automatic_assignments.Tests.ps1
 ├── vscode_snippets/azure-cli.code-snippets
 └── .claude/commands/                   # Slash commands

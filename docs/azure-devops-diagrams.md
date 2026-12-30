@@ -1,6 +1,6 @@
 # Azure DevOps Functionality — Mermaid Diagrams
 
-Visual reference for the Azure DevOps work-item shortcuts in `powcuts_by_cli/azdevops_*.ps1` (split across `azdevops_auth.ps1`, `azdevops_paths.ps1`, `azdevops_sync.ps1`, `azdevops_views.ps1`, `azdevops_find.ps1`, `azdevops_classification.ps1`, `azdevops_create_pickers.ps1`, `azdevops_create.ps1`, `azdevops_draft.ps1`, `azdevops_schema.ps1`, `azdevops_openers.ps1`, `azdevops_unplanned.ps1`). Each diagram covers one subsystem; the last diagram is a cross-cutting function-dependency map.
+Visual reference for the Azure DevOps work-item shortcuts in `powcuts_by_cli/azdevops_*.ps1` (split across `azdevops_auth.ps1`, `azdevops_paths.ps1`, `azdevops_sync.ps1`, `azdevops_views.ps1`, `azdevops_find.ps1`, `azdevops_classification.ps1`, `azdevops_create_pickers.ps1`, `azdevops_create.ps1`, `azdevops_draft.ps1`, `azdevops_schema.ps1`, `azdevops_openers.ps1`, `azdevops_unplanned.ps1`, `azdevops_setup.ps1`). Each diagram covers one subsystem; the last diagram is a cross-cutting function-dependency map.
 
 - [1. High-level architecture](#1-high-level-architecture)
 - [2. `az-Connect-AzDevOps` — 8-step orchestrator](#2-az-connect-azdevops--8-step-orchestrator)
@@ -15,6 +15,7 @@ Visual reference for the Azure DevOps work-item shortcuts in `powcuts_by_cli/azd
 - [11. `Start-AzDevOpsBackgroundSync` — silent on-open refresh](#11-start-azdevopsbackgroundsync--silent-on-open-refresh)
 - [12. `az-Start-UnplannedWork` — firefighting session loop + debrief](#12-az-start-unplannedwork--firefighting-session-loop--debrief)
 - [13. Function dependency map](#13-function-dependency-map)
+- [14. `az-Initialize-AzurePowcuts` — white-glove setup](#14-az-initialize-azurepowcuts--white-glove-setup)
 
 ---
 
@@ -202,7 +203,7 @@ Thin orchestrator: a hard-coded array of step descriptors. Each step is a `Confi
 flowchart TD
     Start([az-Connect-AzDevOps]) --> S1
 
-    S1["Step 1 — az-Confirm-AzDevOpsCli<br/>uses Test-AzDevOpsCliPresent"]
+    S1["Step 1 — az-Confirm-AzDevOpsCli<br/>uses Test-AzDevOpsCliPresent<br/>+ optional winget / brew install (Get-AzDevOpsCliInstallPlan)"]
     S2["Step 2 — az-Confirm-AzDevOpsExtension<br/>uses Test-AzDevOpsExtensionInstalled<br/>+ optional 'az extension add'"]
     S3["Step 3 — az-Confirm-AzDevOpsEnvVars<br/>reports $env:AZ_USER_EMAIL / $env:AZ_AREA<br/>(informational only — never blocks)"]
     S4["Step 4 — az-Confirm-AzDevOpsProjectMap<br/>opt-in $global:AzDevOpsProjectMap<br/>+ optional az-Use-AzDevOpsProject prompt"]
@@ -240,6 +241,8 @@ Helpers used by every step:
 
 - `New-AzDevOpsStepResult` — builds the `{Ok, FailMessage}` PSCustomObject
 - `Read-AzDevOpsYesNo` — default-yes Y/n prompt for remediation offers
+- `Read-AzDevOpsValueOrDefault` — free-text prompt with a pre-filled answer (used by the setup flow in section 14)
+- `Read-AzDevOpsNumberedPick` — numbered Read-Host menu (step 4's project choice, and the setup flow's project list)
 
 ---
 
@@ -1900,6 +1903,229 @@ graph LR
     Help -.no grid.-> HelpDump
     Help --> HelpDetail
     HelpDetail --> HelpUrl
+```
+
+---
+
+## 14. `az-Initialize-AzurePowcuts` — white-glove setup
+
+The guided setup in `azdevops_setup.ps1`, also reachable as `pwsh ./setup.ps1` before the suite is in `$profile`. Same shape as `az-Connect-AzDevOps`: a hard-coded array of step descriptors, each returning `{Ok, FailMessage}`, first failure short-circuits. The difference is that these steps fix what's missing instead of reporting it.
+
+Steps 1–6 only install prerequisites (each behind its own prompt) and read from Azure DevOps. Step 7 is the single point where the machine's configuration changes: the profile block and the `az devops` defaults are written together, after one confirmation. The area and iteration lists in step 6 are fetched with explicit `--organization` / `--project` arguments for that reason — the defaults still point at the old project until step 7.
+
+```mermaid
+flowchart TD
+    Launcher(["pwsh ./setup.ps1"]) -->|"dot-sources azure_powcuts_home.ps1<br/>(startup sync + digest suppressed)"| Start
+    Start([az-Initialize-AzurePowcuts]) --> Prev["Get-AzDevOpsSetupBlockSettings<br/>read the last run's values from the profile block"]
+    Prev --> S1
+
+    S1["Step 1 — az-Confirm-AzDevOpsCli<br/>offers winget / brew install via Get-AzDevOpsCliInstallPlan"]
+    S2["Step 2 — az-Confirm-AzDevOpsExtension<br/>offers 'az extension add'"]
+    S3["Step 3 — az-Confirm-AzDevOpsLogin<br/>offers 'az login'"]
+    S4["Step 4 — Confirm-AzDevOpsSetupGridTools<br/>offers Install-Module ConsoleGuiTools (never blocks)"]
+    S5["Step 5 — Read-AzDevOpsSetupProject<br/>ConvertFrom-AzDevOpsProjectUrl → org + project<br/>(names validated by Test-AzDevOpsSetupUrlNames)<br/>org-only URL → Read-AzDevOpsSetupProjectPick (az devops project list)<br/>verified by Resolve-AzDevOpsSetupProjectName (az devops project show)"]
+    S6["Step 6 — Read-AzDevOpsSetupInputs<br/>email (az account show, user sign-ins only), area + iteration<br/>(az boards area / iteration project list → Read-AzDevOpsClassificationPick), team"]
+    S7["Step 7 — Save-AzDevOpsSetupConfiguration<br/>preview → confirm → backup → write block<br/>+ Set-AzDevOpsConfiguredDefaults + session env"]
+    S8["Step 8 — Invoke-AzDevOpsSetupFirstSync<br/>az-Confirm-AzDevOpsQueryFiles + az-Sync-AzDevOpsCache"]
+    S9["Step 9 — Confirm-AzDevOpsSetupConnection<br/>az-Connect-AzDevOps"]
+
+    Done([SETUP COMPLETE + summary])
+    Stopped([SETUP NOT FINISHED — stopped at step N])
+
+    S1 -- Ok --> S2 -- Ok --> S3 -- Ok --> S4 -- Ok --> S5 -- Ok --> S6 -- Ok --> S7 -- Ok --> S8 -- Ok --> S9 -- Ok --> Done
+
+    S1 -- fail --> Stopped
+    S2 -- fail --> Stopped
+    S3 -- fail --> Stopped
+    S5 -- quit --> Stopped
+    S7 -- "declined / unbalanced markers /<br/>would not parse" --> Stopped
+    S8 -- fail --> Stopped
+    S9 -- fail --> Stopped
+
+    classDef step fill:#1f3a5f,stroke:#4ea3ff,color:#fff
+    classDef write fill:#5a3a1a,stroke:#ffaa55,color:#fff
+    class S1,S2,S3,S4,S5,S6,S8,S9 step
+    class S7 write
+```
+
+### Step 7 — how the profile is rewritten
+
+`Update-AzDevOpsSetupProfileText` is a pure text-in / text-out function (covered by `tests/azdevops_setup.Tests.ps1`); the file is only touched by `Save-AzDevOpsSetupProfile` after the confirmation.
+
+```mermaid
+flowchart TD
+    Read["Get-AzDevOpsSetupFileEncoding + Read-AzDevOpsSetupProfileText<br/>(BOM detected so bytes outside the block survive)"] --> Stray{"Get-AzDevOpsSetupStrayLines<br/>hand-written dot-source<br/>outside the block?"}
+    Stray -- yes --> AskStray["Read-AzDevOpsSetupStrayDecision<br/>tell the user, offer to comment it out"]
+    Stray -- no --> Update
+    AskStray --> Update
+
+    Update["Update-AzDevOpsSetupProfileText<br/>(-DisableStray → Disable-AzDevOpsSetupStrayLines)"] --> Has{"managed block present?"}
+    Has -- "marker without its pair" --> Malformed([Malformed — stop, nothing written])
+    Has -- no --> Added["Added — Add-AzDevOpsSetupBlockAtEnd"]
+    Has -- yes --> After{"bashcuts dot-sourced<br/>after the block?"}
+    After -- no --> Replaced["Replaced — in place"]
+    After -- yes --> Moved["Moved — removed, then Add-AzDevOpsSetupBlockAtEnd"]
+
+    Added --> Parse
+    Replaced --> Parse
+    Moved --> Parse
+    Parse{"Get-AzDevOpsSetupParseErrorCount<br/>more syntax errors than before?"}
+    Parse -- yes --> Abort([stop, nothing written])
+    Parse -- no --> Confirm{"Write-AzDevOpsSetupPreview<br/>+ Read-AzDevOpsYesNo"}
+    Confirm -- no --> Declined([nothing changed])
+    Confirm -- yes --> Same{"text changed?"}
+    Same -- no --> Defaults
+    Same -- yes --> Save["Write-AzDevOpsSetupProfileChange → Save-AzDevOpsSetupProfile<br/>timestamped backup, then write (a failure stops the step)"]
+    Save --> Defaults["Set-AzDevOpsConfiguredDefaults<br/>az devops configure --defaults"]
+    Defaults --> Env["Set-AzDevOpsSetupSessionEnv<br/>+ clear classification / auth memos"]
+```
+
+### Function dependencies
+
+```mermaid
+graph LR
+    classDef pub fill:#1f3a5f,stroke:#4ea3ff,color:#fff
+    classDef priv fill:#3a3a3a,stroke:#888,color:#ddd
+    classDef io fill:#5a3a1a,stroke:#ffaa55,color:#fff
+
+    Init(["az-Initialize-AzurePowcuts"]):::pub
+    Connect(["az-Connect-AzDevOps"]):::pub
+    Sync(["az-Sync-AzDevOpsCache"]):::pub
+    CCli(["az-Confirm-AzDevOpsCli"]):::pub
+    CExt(["az-Confirm-AzDevOpsExtension"]):::pub
+    CLogin(["az-Confirm-AzDevOpsLogin"]):::pub
+    CQuery(["az-Confirm-AzDevOpsQueryFiles"]):::pub
+    CMap(["az-Confirm-AzDevOpsProjectMap"]):::pub
+
+    Grid[Confirm-AzDevOpsSetupGridTools]:::priv
+    GridInstall[Install-AzDevOpsSetupGridTools]:::priv
+    RProject[Read-AzDevOpsSetupProject]:::priv
+    RProjPick[Read-AzDevOpsSetupProjectPick]:::priv
+    ResolveProj[Resolve-AzDevOpsSetupProjectName]:::priv
+    AzFailure[Write-AzDevOpsSetupAzFailure]:::priv
+    RInputs[Read-AzDevOpsSetupInputs]:::priv
+    REmail[Read-AzDevOpsSetupEmail]:::priv
+    AcctEmail[Get-AzDevOpsSetupAccountEmail]:::priv
+    RArea[Read-AzDevOpsSetupArea]:::priv
+    RIter[Read-AzDevOpsSetupIteration]:::priv
+    RTyped[Read-AzDevOpsSetupTypedPath]:::priv
+    ClassRoot[Get-AzDevOpsSetupClassificationRoot]:::priv
+    RTeam[Read-AzDevOpsSetupTeam]:::priv
+    SaveCfg[Save-AzDevOpsSetupConfiguration]:::priv
+    StrayAsk[Read-AzDevOpsSetupStrayDecision]:::priv
+    Preview[Write-AzDevOpsSetupPreview]:::priv
+    WriteChange[Write-AzDevOpsSetupProfileChange]:::priv
+    Settings[Get-AzDevOpsSetupSettings]:::priv
+    FirstSync[Invoke-AzDevOpsSetupFirstSync]:::priv
+    FailedDS[Get-AzDevOpsSetupFailedDatasetNames]:::priv
+    Verify[Confirm-AzDevOpsSetupConnection]:::priv
+    Summary[Write-AzDevOpsSetupSummary]:::priv
+    FromUrl[ConvertFrom-AzDevOpsProjectUrl]:::priv
+    UrlNames[Test-AzDevOpsSetupUrlNames]:::priv
+    ToUrl[ConvertTo-AzDevOpsProjectUrl]:::priv
+    Literal[ConvertTo-AzDevOpsSetupLiteral]:::priv
+    Block[Format-AzDevOpsSetupBlock]:::priv
+    BlockMatch[Get-AzDevOpsSetupBlockMatch]:::priv
+    BlockSettings[Get-AzDevOpsSetupBlockSettings]:::priv
+    DotPrefix[Get-AzDevOpsSetupDotSourcePrefix]:::priv
+    Strays[Get-AzDevOpsSetupStrayLines]:::priv
+    UpdateText[Update-AzDevOpsSetupProfileText]:::priv
+    NewUpdate[New-AzDevOpsSetupProfileUpdate]:::priv
+    DisableStrays[Disable-AzDevOpsSetupStrayLines]:::priv
+    AddAtEnd[Add-AzDevOpsSetupBlockAtEnd]:::priv
+    Newline[Get-AzDevOpsSetupNewline]:::priv
+    ParseCount[Get-AzDevOpsSetupParseErrorCount]:::priv
+    Enc[Get-AzDevOpsSetupFileEncoding]:::priv
+    ReadProfile[Read-AzDevOpsSetupProfileText]:::priv
+    SaveProfile[Save-AzDevOpsSetupProfile]:::priv
+    Others[Get-AzDevOpsSetupOtherProfileHits]:::priv
+    Previous[Get-AzDevOpsSetupPrevious]:::priv
+    SetupTree[Get-AzDevOpsSetupClassificationTree]:::priv
+    SessionEnv[Set-AzDevOpsSetupSessionEnv]:::priv
+    InstallPlan[Get-AzDevOpsCliInstallPlan]:::priv
+    SessionPath[Update-AzDevOpsSessionPath]:::priv
+    Plat[Get-AzDevOpsPlatform]:::priv
+    YesNo[Read-AzDevOpsYesNo]:::priv
+    ValueOrDefault[Read-AzDevOpsValueOrDefault]:::priv
+    NumPick[Read-AzDevOpsNumberedPick]:::priv
+    ClassList[Get-AzDevOpsClassificationList]:::priv
+    ClassPick[Read-AzDevOpsClassificationPick]:::priv
+    ProjInfo[Get-AzDevOpsProjectInfo]:::priv
+    ProjList[Get-AzDevOpsProjectList]:::priv
+    JsonResult[ConvertFrom-AzDevOpsAzJsonResult]:::priv
+    SetDefaults[Set-AzDevOpsConfiguredDefaults]:::priv
+    Errored[Get-AzDevOpsErroredDatasets]:::priv
+    AzJson[Invoke-AzDevOpsAzJson]:::priv
+
+    Profile[("$PROFILE.CurrentUserAllHosts")]:::io
+    Az[("az CLI")]:::io
+
+    Init --> BlockSettings
+    Init --> CCli --> InstallPlan
+    CCli --> SessionPath --> Plat
+    Init --> CExt
+    Init --> CLogin
+    Init --> Grid --> GridInstall --> YesNo
+    Init --> RProject
+    Init --> RInputs
+    Init --> SaveCfg
+    Init --> FirstSync
+    Init --> Verify --> Connect
+    Init --> Summary --> Others
+    Others --> Strays
+
+    RProject --> FromUrl --> UrlNames
+    RProject --> ToUrl
+    RProject --> Previous
+    RProject --> ValueOrDefault
+    RProject --> RProjPick --> ProjList --> AzJson
+    RProjPick --> JsonResult
+    RProjPick --> NumPick
+    RProjPick --> AzFailure
+    RProject --> ResolveProj --> ProjInfo --> AzJson
+    ResolveProj --> JsonResult
+    ResolveProj --> AzFailure
+    CMap --> NumPick
+
+    RInputs --> REmail --> ValueOrDefault
+    REmail --> AcctEmail --> Az
+    RInputs --> RArea --> SetupTree
+    RInputs --> RIter --> SetupTree
+    RInputs --> RTeam --> ValueOrDefault
+    RArea --> RTyped
+    RIter --> RTyped
+    RArea --> ClassRoot
+    RIter --> ClassRoot
+    RArea --> ClassPick
+    RIter --> ClassPick
+    SetupTree --> ClassList --> AzJson
+    SetupTree --> JsonResult
+
+    SaveCfg --> Settings
+    SaveCfg --> Block --> Literal
+    SaveCfg --> Enc
+    SaveCfg --> ReadProfile --> Profile
+    SaveCfg --> Strays --> BlockMatch
+    Strays --> DotPrefix
+    SaveCfg --> StrayAsk --> YesNo
+    SaveCfg --> UpdateText --> BlockMatch
+    UpdateText --> Newline
+    UpdateText --> DisableStrays --> Strays
+    UpdateText --> AddAtEnd
+    UpdateText --> NewUpdate
+    UpdateText --> DotPrefix
+    SaveCfg --> ParseCount
+    SaveCfg --> Preview
+    SaveCfg --> YesNo
+    SaveCfg --> WriteChange --> SaveProfile --> Profile
+    SaveCfg --> SetDefaults --> Az
+    SaveCfg --> SessionEnv
+    BlockSettings --> BlockMatch
+
+    FirstSync --> CQuery
+    FirstSync --> Sync
+    FirstSync --> FailedDS --> Errored
+    AzJson --> Az
 ```
 
 ---

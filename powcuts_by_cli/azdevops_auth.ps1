@@ -20,7 +20,7 @@
 # e.g. to debug a single failing step). Each returns a [PSCustomObject]
 # with Ok (bool) and FailMessage (string or $null) properties, and prints
 # its own status:
-#   az-Confirm-AzDevOpsCli              - step 1 (CLI on PATH + version echo)
+#   az-Confirm-AzDevOpsCli              - step 1 (CLI on PATH + version echo; offers install)
 #   az-Confirm-AzDevOpsExtension        - step 2 (azure-devops extension; offers install)
 #   az-Confirm-AzDevOpsEnvVars          - step 3 (required $profile env vars set)
 #   az-Confirm-AzDevOpsLogin            - step 4 (az login session; offers login)
@@ -51,7 +51,8 @@
 #   - azure-devops ext : az extension add --name azure-devops
 #
 # First-run:
-#   PS> az-Connect-AzDevOps
+#   PS> az-Initialize-AzurePowcuts   (azdevops_setup.ps1 - does the whole setup)
+#   PS> az-Connect-AzDevOps          (check only)
 #
 # ----------------------------------------------------------------------------
 # Verb coverage matrix (az-Get- / az-Show- / az-Find- across nouns)
@@ -257,25 +258,173 @@ function Read-AzDevOpsYesNo {
 }
 
 
+function Read-AzDevOpsValueOrDefault {
+    # Free-text prompt with a pre-filled answer: shows the default in brackets
+    # and returns it on Enter. Returns '' when the user enters nothing and
+    # there is no default. The reply is trimmed.
+    param(
+        [Parameter(Mandatory)] [string] $Prompt,
+        [string] $Default
+    )
+
+    $label = if ($Default) {
+        "    $Prompt [$Default]"
+    } else {
+        "    $Prompt"
+    }
+
+    $resp = Read-Host $label
+    if (-not $resp -or -not $resp.Trim()) {
+        return $Default
+    }
+
+    $trimmed = $resp.Trim()
+    return $trimmed
+}
+
+
+function Read-AzDevOpsNumberedPick {
+    # Numbered Read-Host menu over a list of strings; returns the picked
+    # string. Empty input returns $Default when one is supplied, otherwise the
+    # prompt repeats until a number in range is entered.
+    param(
+        [Parameter(Mandatory)] [string] $Title,
+        [Parameter(Mandatory)] [string[]] $Choices,
+        [string] $Default
+    )
+
+    Write-Host ""
+    Write-Host "    ${Title}:" -ForegroundColor Cyan
+
+    for ($i = 0; $i -lt $Choices.Count; $i++) {
+        Write-Host ("      {0}. {1}" -f ($i + 1), $Choices[$i])
+    }
+
+    $prompt = if ($Default) {
+        "    Pick 1..$($Choices.Count) (Enter for '$Default')"
+    } else {
+        "    Pick 1..$($Choices.Count)"
+    }
+
+    $idx = 0
+    while ($true) {
+        $resp = Read-Host $prompt
+
+        if (-not $resp -and $Default) {
+            return $Default
+        }
+
+        if ([int]::TryParse($resp, [ref]$idx) -and $idx -ge 1 -and $idx -le $Choices.Count) {
+            $picked = $Choices[$idx - 1]
+            return $picked
+        }
+
+        Write-Host "      Please enter 1..$($Choices.Count)." -ForegroundColor Yellow
+    }
+}
+
+
+function Get-AzDevOpsCliInstallPlan {
+    # Private. How to get the Azure CLI onto this platform: the package manager
+    # that can install it unattended (Tool is $null when there isn't one on
+    # this machine), the arguments to pass it, and what to print otherwise.
+    $windowsDocsUrl = 'https://aka.ms/installazurecli'
+    $macDocsUrl     = 'https://aka.ms/installazurecli-mac'
+    $linuxDocsUrl   = 'https://learn.microsoft.com/cli/azure/install-azure-cli-linux'
+
+    if ($IsWindows) {
+        $tool     = 'winget'
+        $toolArgs = @('install', '--exact', '--id', 'Microsoft.AzureCLI')
+        $manual   = 'winget install --exact --id Microsoft.AzureCLI'
+        $docsUrl  = $windowsDocsUrl
+    } elseif ($IsMacOS) {
+        $tool     = 'brew'
+        $toolArgs = @('install', 'azure-cli')
+        $manual   = 'brew install azure-cli'
+        $docsUrl  = $macDocsUrl
+    } else {
+        $tool     = $null
+        $toolArgs = @()
+        $manual   = 'curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash   # Debian / Ubuntu'
+        $docsUrl  = $linuxDocsUrl
+    }
+
+    if ($tool -and -not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        $tool = $null
+    }
+
+    $plan = [PSCustomObject]@{
+        Tool     = $tool
+        ToolArgs = $toolArgs
+        Manual   = $manual
+        DocsUrl  = $docsUrl
+    }
+    return $plan
+}
+
+
+function Update-AzDevOpsSessionPath {
+    # Private. A Windows installer adds `az` to the registry PATH, which a
+    # running session never re-reads. Append whatever the machine + user PATH
+    # has that this session lacks, so the freshly-installed CLI resolves
+    # without a restart. Entries only this process has (a venv, profile
+    # additions) are kept. No-op elsewhere - brew installs into a folder
+    # already on PATH.
+    $windowsPlatform = 'Windows'
+
+    if ((Get-AzDevOpsPlatform) -ne $windowsPlatform) {
+        return
+    }
+
+    $pathSeparator = [System.IO.Path]::PathSeparator
+    $machinePath   = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath      = [Environment]::GetEnvironmentVariable('Path', 'User')
+
+    $sessionEntries  = @($env:Path -split $pathSeparator | Where-Object { $_ })
+    $registryEntries = @("$machinePath$pathSeparator$userPath" -split $pathSeparator | Where-Object { $_ })
+    $missingEntries  = @($registryEntries | Where-Object { $sessionEntries -notcontains $_ })
+
+    if ($missingEntries.Count -gt 0) {
+        $env:Path = ($sessionEntries + $missingEntries) -join $pathSeparator
+    }
+}
+
+
 function az-Confirm-AzDevOpsCli {
     if (-not (Test-AzDevOpsCliPresent)) {
-        Write-Host "  X az CLI not on PATH" -ForegroundColor Red
-        if ($IsWindows) {
-            Write-Host "    Install via: winget install Microsoft.AzureCLI"
-            Write-Host "    Or see: https://aka.ms/installazurecli"
+        $plan = Get-AzDevOpsCliInstallPlan
+        $installAccepted = $false
+
+        if ($plan.Tool) {
+            Write-Host "  !  az CLI not on PATH" -ForegroundColor Yellow
+            $installAccepted = Read-AzDevOpsYesNo -Prompt "Install the Azure CLI now with '$($plan.Manual)'?"
         }
-        elseif ($IsMacOS) {
-            Write-Host "    Install via: brew install azure-cli"
-            Write-Host "    Or see: https://aka.ms/installazurecli-mac"
+
+        if ($installAccepted) {
+            $toolArgs = $plan.ToolArgs
+            & $plan.Tool @toolArgs | Out-Host
+            Update-AzDevOpsSessionPath
         }
-        else {
-            Write-Host "    See: https://learn.microsoft.com/cli/azure/install-azure-cli-linux"
+
+        if (-not (Test-AzDevOpsCliPresent)) {
+            Write-Host "  X az CLI not on PATH" -ForegroundColor Red
+            Write-Host "    Install via: $($plan.Manual)"
+            Write-Host "    Or see: $($plan.DocsUrl)"
+
+            if ($installAccepted) {
+                Write-Host "    If the install just finished, open a new terminal and run this again."
+            }
+
+            $missing = New-AzDevOpsStepResult -Ok $false -FailMessage 'az CLI missing'
+            return $missing
         }
-        return New-AzDevOpsStepResult -Ok $false -FailMessage 'az CLI missing'
     }
+
     $azVersion = (az version --output json 2>$null | ConvertFrom-Json).'azure-cli'
     Write-Host "  OK  az CLI present (v$azVersion)" -ForegroundColor Green
-    return New-AzDevOpsStepResult -Ok $true
+
+    $present = New-AzDevOpsStepResult -Ok $true
+    return $present
 }
 
 
@@ -339,23 +488,8 @@ function az-Confirm-AzDevOpsProjectMap {
     if (-not $activeName) {
         Write-Host "  !  `$global:AzDevOpsProjectMap defined but no active project chosen" -ForegroundColor Yellow
 
-        $names = @($global:AzDevOpsProjectMap.Keys | Sort-Object)
-        Write-Host ""
-        Write-Host "    Available projects:" -ForegroundColor Cyan
-        for ($i = 0; $i -lt $names.Count; $i++) {
-            Write-Host ("      {0}. {1}" -f ($i + 1), $names[$i])
-        }
-
-        $idx = 0
-        while ($true) {
-            $resp = Read-Host "    Pick a project (1..$($names.Count))"
-            if ([int]::TryParse($resp, [ref]$idx) -and $idx -ge 1 -and $idx -le $names.Count) {
-                break
-            }
-            Write-Host "      Please enter 1..$($names.Count)." -ForegroundColor Yellow
-        }
-
-        $activeName = $names[$idx - 1]
+        $names      = @($global:AzDevOpsProjectMap.Keys | Sort-Object)
+        $activeName = Read-AzDevOpsNumberedPick -Title 'Available projects' -Choices $names
         az-Use-AzDevOpsProject -Name $activeName -Quiet
     }
 
@@ -379,10 +513,13 @@ function az-Confirm-AzDevOpsLogin {
     if (-not (Test-AzDevOpsLoggedIn)) {
         Write-Host "  !  No active az login session" -ForegroundColor Yellow
         if (-not (Read-AzDevOpsYesNo -Prompt "Run 'az login' now?")) {
-            Write-Host "    Hint: az login"
+            Write-Host "    Hint: az login --allow-no-subscriptions"
             return New-AzDevOpsStepResult -Ok $false -FailMessage 'not logged in'
         }
-        az login | Out-Host
+
+        # An account that only uses Azure DevOps often has no Azure
+        # subscription; without this flag az login ends with no account at all.
+        az login --allow-no-subscriptions | Out-Host
         if (-not (Test-AzDevOpsLoggedIn)) {
             return New-AzDevOpsStepResult -Ok $false -FailMessage 'az login failed'
         }
