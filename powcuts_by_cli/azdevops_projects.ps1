@@ -585,7 +585,7 @@ function az-Use-AzDevOpsProject {
         if (Get-Command az -ErrorAction SilentlyContinue) {
             $org     = [string]$config['Org']
             $project = [string]$config['Project']
-            $configured = Set-AzDevOpsConfiguredDefaults -Org $org -Project $project
+            $configured = Set-AzDevOpsConfiguredDefaults -Organization $org -Project $project
             if (-not $configured.Ok -and -not $Quiet) {
                 Write-Host "  !  az devops configure failed (env vars still set):" -ForegroundColor Yellow
                 Write-Host "     $($configured.Output)" -ForegroundColor Yellow

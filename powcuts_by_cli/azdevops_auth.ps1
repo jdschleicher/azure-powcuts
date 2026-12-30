@@ -283,6 +283,47 @@ function Read-AzDevOpsValueOrDefault {
 }
 
 
+function Read-AzDevOpsNumberedPick {
+    # Numbered Read-Host menu over a list of strings; returns the picked
+    # string. Empty input returns $Default when one is supplied, otherwise the
+    # prompt repeats until a number in range is entered.
+    param(
+        [Parameter(Mandatory)] [string] $Title,
+        [Parameter(Mandatory)] [string[]] $Choices,
+        [string] $Default
+    )
+
+    Write-Host ""
+    Write-Host "    ${Title}:" -ForegroundColor Cyan
+
+    for ($i = 0; $i -lt $Choices.Count; $i++) {
+        Write-Host ("      {0}. {1}" -f ($i + 1), $Choices[$i])
+    }
+
+    $prompt = if ($Default) {
+        "    Pick 1..$($Choices.Count) (Enter for '$Default')"
+    } else {
+        "    Pick 1..$($Choices.Count)"
+    }
+
+    $idx = 0
+    while ($true) {
+        $resp = Read-Host $prompt
+
+        if (-not $resp -and $Default) {
+            return $Default
+        }
+
+        if ([int]::TryParse($resp, [ref]$idx) -and $idx -ge 1 -and $idx -le $Choices.Count) {
+            $picked = $Choices[$idx - 1]
+            return $picked
+        }
+
+        Write-Host "      Please enter 1..$($Choices.Count)." -ForegroundColor Yellow
+    }
+}
+
+
 function Get-AzDevOpsCliInstallPlan {
     # Private. How to get the Azure CLI onto this platform: the package manager
     # that can install it unattended (Tool is $null when there isn't one on
@@ -324,10 +365,14 @@ function Get-AzDevOpsCliInstallPlan {
 
 function Update-AzDevOpsSessionPath {
     # Private. A Windows installer adds `az` to the registry PATH, which a
-    # running session never re-reads. Rebuild this session's PATH from the
-    # machine + user values so the freshly-installed CLI resolves without a
-    # restart. No-op elsewhere (brew installs into a folder already on PATH).
-    if (-not $IsWindows) {
+    # running session never re-reads. Append whatever the machine + user PATH
+    # has that this session lacks, so the freshly-installed CLI resolves
+    # without a restart. Entries only this process has (a venv, profile
+    # additions) are kept. No-op elsewhere - brew installs into a folder
+    # already on PATH.
+    $windowsPlatform = 'Windows'
+
+    if ((Get-AzDevOpsPlatform) -ne $windowsPlatform) {
         return
     }
 
@@ -335,7 +380,13 @@ function Update-AzDevOpsSessionPath {
     $machinePath   = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath      = [Environment]::GetEnvironmentVariable('Path', 'User')
 
-    $env:Path = "$machinePath$pathSeparator$userPath"
+    $sessionEntries  = @($env:Path -split $pathSeparator | Where-Object { $_ })
+    $registryEntries = @("$machinePath$pathSeparator$userPath" -split $pathSeparator | Where-Object { $_ })
+    $missingEntries  = @($registryEntries | Where-Object { $sessionEntries -notcontains $_ })
+
+    if ($missingEntries.Count -gt 0) {
+        $env:Path = ($sessionEntries + $missingEntries) -join $pathSeparator
+    }
 }
 
 
@@ -364,12 +415,16 @@ function az-Confirm-AzDevOpsCli {
                 Write-Host "    If the install just finished, open a new terminal and run this again."
             }
 
-            return New-AzDevOpsStepResult -Ok $false -FailMessage 'az CLI missing'
+            $missing = New-AzDevOpsStepResult -Ok $false -FailMessage 'az CLI missing'
+            return $missing
         }
     }
+
     $azVersion = (az version --output json 2>$null | ConvertFrom-Json).'azure-cli'
     Write-Host "  OK  az CLI present (v$azVersion)" -ForegroundColor Green
-    return New-AzDevOpsStepResult -Ok $true
+
+    $present = New-AzDevOpsStepResult -Ok $true
+    return $present
 }
 
 
@@ -433,23 +488,8 @@ function az-Confirm-AzDevOpsProjectMap {
     if (-not $activeName) {
         Write-Host "  !  `$global:AzDevOpsProjectMap defined but no active project chosen" -ForegroundColor Yellow
 
-        $names = @($global:AzDevOpsProjectMap.Keys | Sort-Object)
-        Write-Host ""
-        Write-Host "    Available projects:" -ForegroundColor Cyan
-        for ($i = 0; $i -lt $names.Count; $i++) {
-            Write-Host ("      {0}. {1}" -f ($i + 1), $names[$i])
-        }
-
-        $idx = 0
-        while ($true) {
-            $resp = Read-Host "    Pick a project (1..$($names.Count))"
-            if ([int]::TryParse($resp, [ref]$idx) -and $idx -ge 1 -and $idx -le $names.Count) {
-                break
-            }
-            Write-Host "      Please enter 1..$($names.Count)." -ForegroundColor Yellow
-        }
-
-        $activeName = $names[$idx - 1]
+        $names      = @($global:AzDevOpsProjectMap.Keys | Sort-Object)
+        $activeName = Read-AzDevOpsNumberedPick -Title 'Available projects' -Choices $names
         az-Use-AzDevOpsProject -Name $activeName -Quiet
     }
 
@@ -473,10 +513,13 @@ function az-Confirm-AzDevOpsLogin {
     if (-not (Test-AzDevOpsLoggedIn)) {
         Write-Host "  !  No active az login session" -ForegroundColor Yellow
         if (-not (Read-AzDevOpsYesNo -Prompt "Run 'az login' now?")) {
-            Write-Host "    Hint: az login"
+            Write-Host "    Hint: az login --allow-no-subscriptions"
             return New-AzDevOpsStepResult -Ok $false -FailMessage 'not logged in'
         }
-        az login | Out-Host
+
+        # An account that only uses Azure DevOps often has no Azure
+        # subscription; without this flag az login ends with no account at all.
+        az login --allow-no-subscriptions | Out-Host
         if (-not (Test-AzDevOpsLoggedIn)) {
             return New-AzDevOpsStepResult -Ok $false -FailMessage 'az login failed'
         }

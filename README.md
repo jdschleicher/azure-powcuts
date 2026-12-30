@@ -61,12 +61,12 @@ To update, run `git pull` in the clone and open a new terminal.
 |---|---|
 | 1. Azure CLI | If `az` is missing, offers to install it with `winget` (Windows) or `brew` (macOS). On Linux it prints the install command for you to run. |
 | 2. `azure-devops` extension | Offers to install it. |
-| 3. Sign-in | Offers to run `az login`. |
+| 3. Sign-in | Offers to run `az login --allow-no-subscriptions`, so an account with no Azure subscription still signs in. |
 | 4. Grid pickers | Offers to install `Microsoft.PowerShell.ConsoleGuiTools`. Optional: decline and every picker uses a numbered menu. |
 | 5. Project | Asks for your project URL and reads the org and project from it, then confirms you can open the project. |
-| 6. Your defaults | Email (pre-filled from your `az` sign-in), then area and iteration picked from the project's own lists, then optional extra teammates. |
+| 6. Your defaults | Email (pre-filled from your `az` sign-in when that is a person's account, not a service principal or guest), then area and iteration picked from the project's own lists, then optional extra teammates. |
 | 7. Profile | Shows the block it will write, and asks once. On yes it backs up your profile, writes the block, and sets `az devops configure --defaults`. |
-| 8. First sync | Seeds the query and template files and fills the cache. |
+| 8. First sync | Seeds the query and template files and fills the cache. If some datasets fail it says which, and setup carries on. |
 | 9. Verify | Runs `az-Connect-AzDevOps`. |
 
 **The URL** can be copied from the address bar on any board, backlog, or work item. These all work:
@@ -77,6 +77,8 @@ https://dev.azure.com/myorg/My%20Project/_workitems/edit/1234
 https://myorg.visualstudio.com/My%20Project
 https://dev.azure.com/myorg            (you then pick the project from a list)
 ```
+
+A URL whose org or project name contains characters Azure DevOps doesn't allow in names (such as `&`, `|`, `%`, or quotes) is rejected and asked for again.
 
 To skip the prompt, pass it: `pwsh ./setup.ps1 'https://dev.azure.com/myorg/My%20Project'`.
 

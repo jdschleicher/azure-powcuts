@@ -131,11 +131,11 @@ function Set-AzDevOpsConfiguredDefaults {
     # the next read sees the new values. Returns { Ok; Output } - Output is
     # az's own message, for the caller to show when Ok is $false.
     param(
-        [Parameter(Mandatory)] [string] $Org,
+        [Parameter(Mandatory)] [string] $Organization,
         [Parameter(Mandatory)] [string] $Project
     )
 
-    $configureOutput = az devops configure --defaults "organization=$Org" "project=$Project" 2>&1
+    $configureOutput = az devops configure --defaults "organization=$Organization" "project=$Project" 2>&1
     $ok = $LASTEXITCODE -eq 0
 
     if ($ok) {
@@ -326,12 +326,36 @@ function Get-AzDevOpsProjectInfo {
 
 
 function Get-AzDevOpsProjectList {
-    # `az devops project list` wrapper - every project in the org that the
-    # signed-in account can see. The names are under .value[].name.
+    # `az devops project list` wrapper - the projects in the org that the
+    # signed-in account can see. The names are under .value[].name. az returns
+    # only 100 by default, so ask for a page large enough for a big org.
     param([Parameter(Mandatory)] [string] $Organization)
 
-    $result = Invoke-AzDevOpsAzJson -ArgList @('devops', 'project', 'list', '--organization', $Organization)
+    $pageSize = '500'
+
+    $result = Invoke-AzDevOpsAzJson -ArgList @('devops', 'project', 'list', '--organization', $Organization, '--top', $pageSize)
     return $result
+}
+
+
+function ConvertFrom-AzDevOpsAzJsonResult {
+    # Parses the Json of an Invoke-AzDevOpsAzJson envelope. Returns $null when
+    # the call failed (non-zero ExitCode) or its output isn't valid JSON, so a
+    # caller needs one null check instead of an exit-code test plus a
+    # try/catch around ConvertFrom-Json.
+    param([Parameter(Mandatory)] $Result)
+
+    if ($Result.ExitCode -ne 0) {
+        return $null
+    }
+
+    try {
+        $parsed = $Result.Json | ConvertFrom-Json
+        return $parsed
+    }
+    catch {
+        return $null
+    }
 }
 
 

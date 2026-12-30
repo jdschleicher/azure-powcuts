@@ -50,6 +50,28 @@ $script:AzDevOpsSetupEnvNames = @(
 # delimiters too, so all five must be doubled inside a single-quoted literal.
 $script:AzDevOpsSetupQuoteCharClass = '[\u0027\u2018\u2019\u201A\u201B]'
 
+# Org and project names are handed to `az`, which on Windows is az.cmd - so
+# cmd.exe re-parses them. Both patterns below keep shell metacharacters out.
+# An org name is letters, digits and hyphens. A project name may not contain
+# the characters Azure DevOps itself forbids, a control character, or the
+# cmd.exe escape characters; nor may it start like an option.
+$script:AzDevOpsSetupOrgNamePattern          = '^[A-Za-z0-9][A-Za-z0-9-]*$'
+$script:AzDevOpsSetupProjectForbiddenPattern = '[\p{Cc}\\/:~&%;@''"?<>|#$*{},+=\[\]^`]'
+$script:AzDevOpsSetupProjectBadStartPattern  = '^[-.]'
+$script:AzDevOpsSetupControlCharPattern      = '\p{Cc}'
+
+$script:AzDevOpsSetupActionAdded     = 'Added'
+$script:AzDevOpsSetupActionReplaced  = 'Replaced'
+$script:AzDevOpsSetupActionMoved     = 'Moved'
+$script:AzDevOpsSetupActionMalformed = 'Malformed'
+
+# az reports these when the sign-in itself is the problem; `az login` fixes
+# them, so they get that hint instead of "check the URL".
+$script:AzDevOpsSetupReauthPattern   = 'AADSTS\d+|interaction_required|invalid_grant|az login'
+$script:AzDevOpsSetupUserAccountType = 'user'
+$script:AzDevOpsSetupGuestUpnMarker  = '#EXT#'
+$script:AzDevOpsSetupEmailPattern    = '^[^@\s]+@[^@\s]+$'
+
 $script:AzDevOpsSetupGridModule       = 'Microsoft.PowerShell.ConsoleGuiTools'
 $script:AzDevOpsSetupUrlExample       = 'https://dev.azure.com/myorg/My%20Project'
 $script:AzDevOpsSetupQuitPattern      = '^(q|quit)$'
@@ -59,6 +81,33 @@ $script:AzDevOpsSetupClearTeamKeyword = 'none'
 # ---------------------------------------------------------------------------
 # Pure helpers — no I/O, covered by tests/azdevops_setup.Tests.ps1
 # ---------------------------------------------------------------------------
+
+function Test-AzDevOpsSetupUrlNames {
+    # Private. $true when the org and project names decoded from a pasted URL
+    # are safe to hand to `az` as arguments. A crafted link such as
+    # .../org/Proj%26calc decodes to a name containing a shell metacharacter,
+    # which cmd.exe would act on when it launches az.cmd. An empty project is
+    # fine - it means the URL stopped at the org.
+    param(
+        [string] $OrgName,
+        [string] $Project
+    )
+
+    if ($OrgName -notmatch $script:AzDevOpsSetupOrgNamePattern) {
+        return $false
+    }
+
+    if (-not $Project) {
+        return $true
+    }
+
+    $hasForbiddenChar = $Project -match $script:AzDevOpsSetupProjectForbiddenPattern
+    $hasBadStart      = $Project -match $script:AzDevOpsSetupProjectBadStartPattern
+
+    $safe = -not ($hasForbiddenChar -or $hasBadStart)
+    return $safe
+}
+
 
 function ConvertFrom-AzDevOpsProjectUrl {
     # Derives the org URL and project name from anything a user is likely to
@@ -136,6 +185,11 @@ function ConvertFrom-AzDevOpsProjectUrl {
         $project = $segments[0]
     }
 
+    $namesAreSafe = Test-AzDevOpsSetupUrlNames -OrgName $orgName -Project $project
+    if (-not $namesAreSafe) {
+        return $null
+    }
+
     $parsed = [PSCustomObject]@{
         Org     = $orgUrl
         OrgName = $orgName
@@ -170,11 +224,14 @@ function ConvertTo-AzDevOpsProjectUrl {
 
 function ConvertTo-AzDevOpsSetupLiteral {
     # Renders a value as a single-quoted PowerShell literal that survives being
-    # written into $profile, whatever quotes the value contains.
+    # written into $profile, whatever quotes the value contains. Control
+    # characters are dropped: a line break inside a value could otherwise put
+    # text that looks like the block's end marker on a line of its own.
     param([string] $Value)
 
-    $doubled = $Value -replace $script:AzDevOpsSetupQuoteCharClass, '$0$0'
-    $literal = "'$doubled'"
+    $singleLine = $Value -replace $script:AzDevOpsSetupControlCharPattern, ''
+    $doubled    = $singleLine -replace $script:AzDevOpsSetupQuoteCharClass, '$0$0'
+    $literal    = "'$doubled'"
     return $literal
 }
 
@@ -288,11 +345,21 @@ function Get-AzDevOpsSetupNewline {
 }
 
 
+function Get-AzDevOpsSetupDotSourcePrefix {
+    # Private. Regex prefix matching a line up to and including a dot-source
+    # operator: at the start of the line, or after an opening brace / paren /
+    # semicolon so a guarded one-liner - if (Test-Path $p) { . $p } - counts
+    # too. A '#' before the operator means it is commented out.
+    $prefix = '(?m)^(?<indent>[ \t]*)(?:[^\r\n#]*?[{;(][ \t]*)?\.[ \t]+'
+    return $prefix
+}
+
+
 function Get-AzDevOpsSetupStrayLines {
     # Finds dot-sources of the suite's entry point that sit OUTSIDE the managed
     # block - a hand-written install line that would load the suite a second
     # time. Returns { Index; LineNumber; Text } rows in file order; Index is
-    # the offset of the dot itself.
+    # the offset of the line's first non-blank character.
     param([string] $Text)
 
     $strays = New-Object System.Collections.Generic.List[object]
@@ -300,8 +367,9 @@ function Get-AzDevOpsSetupStrayLines {
         return $strays
     }
 
+    $prefix   = Get-AzDevOpsSetupDotSourcePrefix
     $homeFile = [regex]::Escape($script:AzDevOpsSetupHomeFile)
-    $pattern  = "(?m)^(?<indent>[ \t]*)\.[ \t]+[^\r\n]*$homeFile[^\r\n]*"
+    $pattern  = "$prefix[^\r\n]*$homeFile[^\r\n]*"
 
     $blockMatch = Get-AzDevOpsSetupBlockMatch -Text $Text
 
@@ -314,17 +382,84 @@ function Get-AzDevOpsSetupStrayLines {
             continue
         }
 
-        $dotIndex   = $match.Index + $match.Groups['indent'].Length
+        $lineStart  = $match.Index + $match.Groups['indent'].Length
         $lineNumber = ($Text.Substring(0, $match.Index) -split "\n").Count
 
         $strays.Add([PSCustomObject]@{
-            Index      = $dotIndex
+            Index      = $lineStart
             LineNumber = $lineNumber
             Text       = $match.Value.Trim()
         })
     }
 
     return $strays
+}
+
+
+function New-AzDevOpsSetupProfileUpdate {
+    # Private. The { Text; Action; StrayCount } result of a profile rewrite.
+    param(
+        [AllowEmptyString()] [string] $Text,
+        [Parameter(Mandatory)] [string] $Action,
+        [int] $StrayCount = 0
+    )
+
+    $update = [PSCustomObject]@{
+        Text       = $Text
+        Action     = $Action
+        StrayCount = $StrayCount
+    }
+    return $update
+}
+
+
+function Disable-AzDevOpsSetupStrayLines {
+    # Private. Comments out every hand-written load line outside the block.
+    # Returns { Text; Count }.
+    param([AllowEmptyString()] [string] $Text)
+
+    $commentPrefix = '# (disabled by az-Initialize-AzurePowcuts - now loaded from the azure-powcuts block) '
+
+    $strays  = @(Get-AzDevOpsSetupStrayLines -Text $Text)
+    $working = $Text
+
+    # Back to front so earlier offsets stay valid as text is inserted.
+    for ($i = $strays.Count - 1; $i -ge 0; $i--) {
+        $working = $working.Insert($strays[$i].Index, $commentPrefix)
+    }
+
+    $disabled = [PSCustomObject]@{
+        Text  = $working
+        Count = $strays.Count
+    }
+    return $disabled
+}
+
+
+function Add-AzDevOpsSetupBlockAtEnd {
+    # Private. Appends the block after the existing text, separated from it by
+    # one blank line, without altering a byte of what is already there.
+    param(
+        [AllowEmptyString()] [string] $Text,
+        [Parameter(Mandatory)] [string] $BlockText,
+        [Parameter(Mandatory)] [string] $Newline
+    )
+
+    if ($Text.Length -eq 0) {
+        $onlyBlock = "$BlockText$Newline"
+        return $onlyBlock
+    }
+
+    $separator = if ($Text -match '\n[ \t]*\r?\n$') {
+        ''
+    } elseif ($Text.EndsWith("`n")) {
+        $Newline
+    } else {
+        "$Newline$Newline"
+    }
+
+    $appended = "$Text$separator$BlockText$Newline"
+    return $appended
 }
 
 
@@ -351,20 +486,14 @@ function Update-AzDevOpsSetupProfileText {
         $Text
     }
 
-    $newline   = Get-AzDevOpsSetupNewline -Text $working
-    $blockText = $BlockLines -join $newline
-
-    $commentPrefix = '# (disabled by az-Initialize-AzurePowcuts - now loaded from the azure-powcuts block) '
-    $strayCount    = 0
+    $newline    = Get-AzDevOpsSetupNewline -Text $working
+    $blockText  = $BlockLines -join $newline
+    $strayCount = 0
 
     if ($DisableStray) {
-        $strays     = @(Get-AzDevOpsSetupStrayLines -Text $working)
-        $strayCount = $strays.Count
-
-        # Back to front so earlier offsets stay valid as text is inserted.
-        for ($i = $strays.Count - 1; $i -ge 0; $i--) {
-            $working = $working.Insert($strays[$i].Index, $commentPrefix)
-        }
+        $disabled   = Disable-AzDevOpsSetupStrayLines -Text $working
+        $working    = $disabled.Text
+        $strayCount = $disabled.Count
     }
 
     $blockMatch = Get-AzDevOpsSetupBlockMatch -Text $working
@@ -374,59 +503,34 @@ function Update-AzDevOpsSetupProfileText {
             $working.Contains($script:AzDevOpsSetupBlockEnd)
 
         if ($hasLoneMarker) {
-            $malformed = [PSCustomObject]@{
-                Text       = $Text
-                Action     = 'Malformed'
-                StrayCount = 0
-            }
+            $malformed = New-AzDevOpsSetupProfileUpdate -Text $Text -Action $script:AzDevOpsSetupActionMalformed
             return $malformed
         }
+
+        $addedText = Add-AzDevOpsSetupBlockAtEnd -Text $working -BlockText $blockText -Newline $newline
+        $added     = New-AzDevOpsSetupProfileUpdate -Text $addedText -Action $script:AzDevOpsSetupActionAdded -StrayCount $strayCount
+        return $added
     }
 
-    $action = 'Added'
+    $before = $working.Substring(0, $blockMatch.Index)
+    $after  = $working.Substring($blockMatch.Index + $blockMatch.Length)
 
-    if ($null -ne $blockMatch) {
-        $before = $working.Substring(0, $blockMatch.Index)
-        $after  = $working.Substring($blockMatch.Index + $blockMatch.Length)
+    $prefix          = Get-AzDevOpsSetupDotSourcePrefix
+    $homeFile        = [regex]::Escape($script:AzDevOpsSetupHomeFile)
+    $bashcutsPattern = "$prefix(?![^\r\n]*$homeFile)[^\r\n]*bashcuts"
+    $bashcutsAfter   = $after -match $bashcutsPattern
 
-        $homeFile        = [regex]::Escape($script:AzDevOpsSetupHomeFile)
-        $bashcutsPattern = "(?m)^[ \t]*\.[ \t]+(?![^\r\n]*$homeFile)[^\r\n]*bashcuts"
-        $bashcutsAfter   = $after -match $bashcutsPattern
-
-        if (-not $bashcutsAfter) {
-            $replaced = [PSCustomObject]@{
-                Text       = "$before$blockText$after"
-                Action     = 'Replaced'
-                StrayCount = $strayCount
-            }
-            return $replaced
-        }
-
-        $afterWithoutLeadingNewline = $after -replace '^\r?\n', ''
-        $working = "$before$afterWithoutLeadingNewline"
-        $action  = 'Moved'
+    if (-not $bashcutsAfter) {
+        $replaced = New-AzDevOpsSetupProfileUpdate -Text "$before$blockText$after" -Action $script:AzDevOpsSetupActionReplaced -StrayCount $strayCount
+        return $replaced
     }
 
-    if ($working.Length -eq 0) {
-        $appended = "$blockText$newline"
-    } else {
-        $separator = if ($working -match '\n[ \t]*\r?\n$') {
-            ''
-        } elseif ($working.EndsWith("`n")) {
-            $newline
-        } else {
-            "$newline$newline"
-        }
+    $afterWithoutLeadingNewline = $after -replace '^\r?\n', ''
+    $withoutBlock = "$before$afterWithoutLeadingNewline"
 
-        $appended = "$working$separator$blockText$newline"
-    }
-
-    $result = [PSCustomObject]@{
-        Text       = $appended
-        Action     = $action
-        StrayCount = $strayCount
-    }
-    return $result
+    $movedText = Add-AzDevOpsSetupBlockAtEnd -Text $withoutBlock -BlockText $blockText -Newline $newline
+    $moved     = New-AzDevOpsSetupProfileUpdate -Text $movedText -Action $script:AzDevOpsSetupActionMoved -StrayCount $strayCount
+    return $moved
 }
 
 
@@ -514,7 +618,9 @@ function Read-AzDevOpsSetupProfileText {
 function Save-AzDevOpsSetupProfile {
     # Writes the new profile text, creating the folder when needed and copying
     # any existing file to a timestamped backup first. Returns the backup path,
-    # or $null when there was no file to back up.
+    # or $null when there was no file to back up. Throws when the folder, the
+    # backup, or the write fails - the profile is never overwritten without its
+    # backup in place, and the caller never reports a write that didn't happen.
     param(
         [Parameter(Mandatory)] [string] $Path,
         [Parameter(Mandatory)] [AllowEmptyString()] [string] $Text,
@@ -526,13 +632,13 @@ function Save-AzDevOpsSetupProfile {
 
     $folder = Split-Path -Parent $Path
     if ($folder -and -not (Test-Path -LiteralPath $folder)) {
-        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        New-Item -ItemType Directory -Path $folder -Force -ErrorAction Stop | Out-Null
     }
 
     if (Test-Path -LiteralPath $Path) {
         $stamp      = (Get-Date).ToString($backupSuffixFormat)
         $backupPath = "$Path.azure-powcuts-backup-$stamp"
-        Copy-Item -LiteralPath $Path -Destination $backupPath -Force
+        Copy-Item -LiteralPath $Path -Destination $backupPath -Force -ErrorAction Stop
     }
 
     [System.IO.File]::WriteAllText($Path, $Text, $Encoding)
@@ -580,46 +686,6 @@ function Get-AzDevOpsSetupOtherProfileHits {
 # Small interactive helpers
 # ---------------------------------------------------------------------------
 
-function Read-AzDevOpsSetupNumberedPick {
-    # Private. Numbered Read-Host menu over a list of strings; returns the
-    # picked string. Empty input returns $Default when one is supplied.
-    param(
-        [Parameter(Mandatory)] [string] $Title,
-        [Parameter(Mandatory)] [string[]] $Choices,
-        [string] $Default
-    )
-
-    Write-Host ""
-    Write-Host "    ${Title}:" -ForegroundColor Cyan
-
-    for ($i = 0; $i -lt $Choices.Count; $i++) {
-        Write-Host ("      {0}. {1}" -f ($i + 1), $Choices[$i])
-    }
-
-    $prompt = if ($Default) {
-        "    Pick 1..$($Choices.Count) (Enter for '$Default')"
-    } else {
-        "    Pick 1..$($Choices.Count)"
-    }
-
-    $idx = 0
-    while ($true) {
-        $resp = Read-Host $prompt
-
-        if (-not $resp -and $Default) {
-            return $Default
-        }
-
-        if ([int]::TryParse($resp, [ref]$idx) -and $idx -ge 1 -and $idx -le $Choices.Count) {
-            $picked = $Choices[$idx - 1]
-            return $picked
-        }
-
-        Write-Host "      Please enter 1..$($Choices.Count)." -ForegroundColor Yellow
-    }
-}
-
-
 function Get-AzDevOpsSetupPrevious {
     # Private. The value a prompt should be pre-filled with: what the last run
     # wrote to the profile block, else the live session's env var.
@@ -652,17 +718,50 @@ function Get-AzDevOpsSetupClassificationTree {
     )
 
     $result = Get-AzDevOpsClassificationList -Kind $Kind -Organization $State.Org -Project $State.Project
-    if ($result.ExitCode -ne 0) {
-        return $null
+    $tree   = ConvertFrom-AzDevOpsAzJsonResult -Result $result
+    return $tree
+}
+
+
+function Read-AzDevOpsSetupTypedPath {
+    # Private. Fallback for when the area / iteration list can't be read: a
+    # typed path, pre-filled with the last choice or else the project root.
+    param(
+        [Parameter(Mandatory)] [ValidateSet('Iteration', 'Area')] [string] $Kind,
+        [string] $Previous,
+        [Parameter(Mandatory)] [hashtable] $State
+    )
+
+    $kindLabel = $Kind.ToLower()
+    Write-Host "  !   Couldn't read the $kindLabel list - type the $kindLabel path instead." -ForegroundColor Yellow
+
+    $default = if ($Previous) {
+        $Previous
+    } else {
+        $State.Project
     }
 
-    try {
-        $tree = $result.Json | ConvertFrom-Json
-        return $tree
+    $typed = Read-AzDevOpsValueOrDefault -Prompt "$Kind path" -Default $default
+    return $typed
+}
+
+
+function Get-AzDevOpsSetupClassificationRoot {
+    # Private. The project-root path of an area / iteration tree - itself a
+    # valid area ("whole project") and iteration ("no sprint") - falling back
+    # to the project name when the tree root doesn't carry it.
+    param(
+        [Parameter(Mandatory)] $Tree,
+        [Parameter(Mandatory)] [ValidateSet('Iteration', 'Area')] [string] $Kind,
+        [Parameter(Mandatory)] [hashtable] $State
+    )
+
+    $root = Get-AzDevOpsClassificationProjectName -Tree $Tree -Kind $Kind
+    if (-not $root) {
+        $root = $State.Project
     }
-    catch {
-        return $null
-    }
+
+    return $root
 }
 
 
@@ -670,25 +769,18 @@ function Get-AzDevOpsSetupClassificationTree {
 # Steps. Each prints its own status and returns New-AzDevOpsStepResult.
 # ---------------------------------------------------------------------------
 
-function Confirm-AzDevOpsSetupGridTools {
-    # Optional step: the grid pickers are nicer, but every picker has a
-    # numbered-menu fallback, so declining or failing here never blocks setup.
+function Install-AzDevOpsSetupGridTools {
+    # Private. Offers and performs the ConsoleGuiTools install. Every outcome
+    # is acceptable to setup, so this returns nothing - it only reports.
     param([Parameter(Mandatory)] [hashtable] $State)
 
     $moduleName = $script:AzDevOpsSetupGridModule
-
-    if (Test-ConsoleGridAvailable) {
-        Write-Host "  OK  $moduleName available (grid pickers)" -ForegroundColor Green
-        $stepResult = New-AzDevOpsStepResult -Ok $true
-        return $stepResult
-    }
 
     Write-Host "  --  $moduleName not installed (pickers fall back to numbered menus)" -ForegroundColor DarkYellow
 
     if (-not (Read-AzDevOpsYesNo -Prompt 'Install it for the current user now?')) {
         Write-Host "      Later: Install-Module $moduleName -Scope CurrentUser"
-        $stepResult = New-AzDevOpsStepResult -Ok $true
-        return $stepResult
+        return
     }
 
     try {
@@ -697,17 +789,55 @@ function Confirm-AzDevOpsSetupGridTools {
     catch {
         Write-Host "  !   Install failed: $($_.Exception.Message)" -ForegroundColor Yellow
         Write-Host "      Continuing with numbered menus."
-        $stepResult = New-AzDevOpsStepResult -Ok $true
-        return $stepResult
+        return
     }
 
     if (Test-ConsoleGridAvailable) {
         Write-Host "  OK  $moduleName installed" -ForegroundColor Green
         $State.Summary.Add("Installed $moduleName")
     }
+}
+
+
+function Confirm-AzDevOpsSetupGridTools {
+    # Optional step: the grid pickers are nicer, but every picker has a
+    # numbered-menu fallback, so declining or failing here never blocks setup.
+    param([Parameter(Mandatory)] [hashtable] $State)
+
+    if (Test-ConsoleGridAvailable) {
+        Write-Host "  OK  $($script:AzDevOpsSetupGridModule) available (grid pickers)" -ForegroundColor Green
+    } else {
+        Install-AzDevOpsSetupGridTools -State $State
+    }
 
     $stepResult = New-AzDevOpsStepResult -Ok $true
     return $stepResult
+}
+
+
+function Write-AzDevOpsSetupAzFailure {
+    # Private. Explains a failed az call during setup. A sign-in problem
+    # (expired or revoked token, MFA / Conditional Access, wrong tenant) gets
+    # the `az login` hint; anything else gets the caller's own hint.
+    param(
+        [Parameter(Mandatory)] $Result,
+        [Parameter(Mandatory)] [string] $Summary,
+        [Parameter(Mandatory)] [string] $OtherwiseHint
+    )
+
+    $firstLine = Get-AzDevOpsFirstStderrLine -Stderr $Result.Error
+
+    Write-Host "  !   $Summary" -ForegroundColor Yellow
+    if ($firstLine) {
+        Write-Host "      $firstLine" -ForegroundColor Yellow
+    }
+
+    if ($Result.Error -match $script:AzDevOpsSetupReauthPattern) {
+        Write-Host "      Your az sign-in needs refreshing. Run 'az login --allow-no-subscriptions' (add --tenant <tenant> if this org is in another directory), then enter the URL again."
+        return
+    }
+
+    Write-Host "      $OtherwiseHint"
 }
 
 
@@ -717,28 +847,47 @@ function Read-AzDevOpsSetupProjectPick {
     param([Parameter(Mandatory)] [string] $Organization)
 
     $result = Get-AzDevOpsProjectList -Organization $Organization
-    if ($result.ExitCode -ne 0) {
-        $firstLine = Get-AzDevOpsFirstStderrLine -Stderr $result.Error
-        Write-Host "  !   Couldn't list projects in ${Organization}: $firstLine" -ForegroundColor Yellow
+    $parsed = ConvertFrom-AzDevOpsAzJsonResult -Result $result
+
+    if ($null -eq $parsed) {
+        Write-AzDevOpsSetupAzFailure -Result $result -Summary "Couldn't list projects in $Organization" -OtherwiseHint 'Check the org name, and that the account you signed in with belongs to it.'
         return ''
     }
 
-    $names = @()
-    try {
-        $parsed = $result.Json | ConvertFrom-Json
-        $names  = @($parsed.value | ForEach-Object { [string]$_.name } | Sort-Object)
-    }
-    catch {
-        $names = @()
-    }
-
+    $names = @($parsed.value | ForEach-Object { [string]$_.name } | Sort-Object)
     if ($names.Count -eq 0) {
         Write-Host "  !   No projects visible to you in $Organization" -ForegroundColor Yellow
         return ''
     }
 
-    $picked = Read-AzDevOpsSetupNumberedPick -Title "Projects in $Organization" -Choices $names
+    $picked = Read-AzDevOpsNumberedPick -Title "Projects in $Organization" -Choices $names
     return $picked
+}
+
+
+function Resolve-AzDevOpsSetupProjectName {
+    # Private. Proves the project exists and the signed-in account can open
+    # it. Returns the project's name as Azure DevOps spells it, or '' (after
+    # explaining why) when it can't be opened.
+    param(
+        [Parameter(Mandatory)] [string] $Organization,
+        [Parameter(Mandatory)] [string] $Project
+    )
+
+    $info   = Get-AzDevOpsProjectInfo -Organization $Organization -Project $Project
+    $record = ConvertFrom-AzDevOpsAzJsonResult -Result $info
+
+    if ($info.ExitCode -ne 0) {
+        Write-AzDevOpsSetupAzFailure -Result $info -Summary "Couldn't open project '$Project' in $Organization" -OtherwiseHint 'Check the URL, and that the account you signed in with has access to this project.'
+        return ''
+    }
+
+    if ($record -and $record.name) {
+        $canonicalName = [string]$record.name
+        return $canonicalName
+    }
+
+    return $Project
 }
 
 
@@ -762,11 +911,12 @@ function Read-AzDevOpsSetupProject {
         } else {
             Read-AzDevOpsValueOrDefault -Prompt 'Project URL' -Default $defaultUrl
         }
+
         $pendingUrl = $null
 
         if ($entered -match $script:AzDevOpsSetupQuitPattern) {
-            $stepResult = New-AzDevOpsStepResult -Ok $false -FailMessage 'no project URL given'
-            return $stepResult
+            $quit = New-AzDevOpsStepResult -Ok $false -FailMessage 'no project URL given'
+            return $quit
         }
 
         $parsed = ConvertFrom-AzDevOpsProjectUrl -Url $entered
@@ -784,24 +934,9 @@ function Read-AzDevOpsSetupProject {
             continue
         }
 
-        $info = Get-AzDevOpsProjectInfo -Organization $parsed.Org -Project $project
-        if ($info.ExitCode -ne 0) {
-            $firstLine = Get-AzDevOpsFirstStderrLine -Stderr $info.Error
-            Write-Host "  !   Couldn't open project '$project' in $($parsed.Org)" -ForegroundColor Yellow
-            Write-Host "      $firstLine" -ForegroundColor Yellow
-            Write-Host "      Check the URL, and that the account you signed in with has access to this project."
+        $canonicalName = Resolve-AzDevOpsSetupProjectName -Organization $parsed.Org -Project $project
+        if (-not $canonicalName) {
             continue
-        }
-
-        $canonicalName = $project
-        try {
-            $projectRecord = $info.Json | ConvertFrom-Json
-            if ($projectRecord.name) {
-                $canonicalName = [string]$projectRecord.name
-            }
-        }
-        catch {
-            $canonicalName = $project
         }
 
         $State.Org     = $parsed.Org
@@ -809,28 +944,67 @@ function Read-AzDevOpsSetupProject {
 
         Write-Host "  OK  organization = $($State.Org)" -ForegroundColor Green
         Write-Host "  OK  project      = $($State.Project)" -ForegroundColor Green
-        $stepResult = New-AzDevOpsStepResult -Ok $true
-        return $stepResult
+
+        $found = New-AzDevOpsStepResult -Ok $true
+        return $found
     }
+}
+
+
+function Get-AzDevOpsSetupAccountEmail {
+    # Private. The signed-in az account's name, but only when it is a person's
+    # address. A service principal reports its client id here, a managed
+    # identity reports 'systemAssignedIdentity', and a guest reports an
+    # '#EXT#' name - none of which Azure DevOps knows the user by, so those
+    # return '' and the prompt is left empty for the user to fill in.
+    $account = az account show --output json 2>$null | ConvertFrom-Json
+    if (-not $account -or -not $account.user) {
+        return ''
+    }
+
+    $name     = [string]$account.user.name
+    $isPerson = $account.user.type -eq $script:AzDevOpsSetupUserAccountType
+    $isGuest  = $name.Contains($script:AzDevOpsSetupGuestUpnMarker)
+
+    if (-not $isPerson -or $isGuest -or $name -notmatch $script:AzDevOpsSetupEmailPattern) {
+        return ''
+    }
+
+    return $name
 }
 
 
 function Read-AzDevOpsSetupEmail {
     # Private. AZ_USER_EMAIL, pre-filled from the last run or else from the
-    # signed-in az account.
+    # signed-in az account. Re-prompts on something that isn't an address;
+    # an empty answer is allowed (the variable is optional) but called out.
     param([Parameter(Mandatory)] [hashtable] $State)
 
     $default = Get-AzDevOpsSetupPrevious -State $State -Name 'AZ_USER_EMAIL'
-
     if (-not $default) {
-        $account = az account show --output json 2>$null | ConvertFrom-Json
-        if ($account -and $account.user -and $account.user.name) {
-            $default = [string]$account.user.name
-        }
+        $default = Get-AzDevOpsSetupAccountEmail
     }
 
-    $email = Read-AzDevOpsValueOrDefault -Prompt 'Your Azure DevOps email' -Default $default
-    return $email
+    if (-not $default) {
+        Write-Host "    No email to suggest from your az sign-in - type the address Azure DevOps knows you by." -ForegroundColor DarkGray
+    } else {
+        Write-Host "    Check this is the address Azure DevOps knows you by; it can differ from your az sign-in." -ForegroundColor DarkGray
+    }
+
+    while ($true) {
+        $email = Read-AzDevOpsValueOrDefault -Prompt 'Your Azure DevOps email' -Default $default
+
+        if (-not $email) {
+            Write-Host "  --  AZ_USER_EMAIL left unset - the mentions view will be less accurate. Re-run setup to add it." -ForegroundColor DarkYellow
+            return ''
+        }
+
+        if ($email -match $script:AzDevOpsSetupEmailPattern) {
+            return $email
+        }
+
+        Write-Host "      '$email' doesn't look like an email address." -ForegroundColor Yellow
+    }
 }
 
 
@@ -844,23 +1018,11 @@ function Read-AzDevOpsSetupArea {
     $tree     = Get-AzDevOpsSetupClassificationTree -Kind 'Area' -State $State
 
     if ($null -eq $tree) {
-        Write-Host "  !   Couldn't read the area list - type the area path instead." -ForegroundColor Yellow
-
-        $typedDefault = if ($previous) {
-            $previous
-        } else {
-            $State.Project
-        }
-
-        $typed = Read-AzDevOpsValueOrDefault -Prompt 'Area path' -Default $typedDefault
+        $typed = Read-AzDevOpsSetupTypedPath -Kind 'Area' -Previous $previous -State $State
         return $typed
     }
 
-    $rootArea = Get-AzDevOpsClassificationProjectName -Tree $tree -Kind 'Area'
-    if (-not $rootArea) {
-        $rootArea = $State.Project
-    }
-
+    $rootArea   = Get-AzDevOpsSetupClassificationRoot -Tree $tree -Kind 'Area' -State $State
     $childAreas = ConvertTo-AzDevOpsClassificationPaths -Root $tree -Kind 'Area'
     $choices    = @($rootArea) + @($childAreas)
 
@@ -885,22 +1047,11 @@ function Read-AzDevOpsSetupIteration {
     $tree     = Get-AzDevOpsSetupClassificationTree -Kind 'Iteration' -State $State
 
     if ($null -eq $tree) {
-        Write-Host "  !   Couldn't read the iteration list - type the iteration path instead." -ForegroundColor Yellow
-
-        $typedDefault = if ($previous) {
-            $previous
-        } else {
-            $State.Project
-        }
-
-        $typed = Read-AzDevOpsValueOrDefault -Prompt 'Iteration path' -Default $typedDefault
+        $typed = Read-AzDevOpsSetupTypedPath -Kind 'Iteration' -Previous $previous -State $State
         return $typed
     }
 
-    $rootIteration = Get-AzDevOpsClassificationProjectName -Tree $tree -Kind 'Iteration'
-    if (-not $rootIteration) {
-        $rootIteration = $State.Project
-    }
+    $rootIteration = Get-AzDevOpsSetupClassificationRoot -Tree $tree -Kind 'Iteration' -State $State
 
     $rows     = ConvertFrom-AzDevOpsClassificationTree -Tree $tree -Kind 'Iteration'
     $pickRows = @(ConvertTo-AzDevOpsIterationPickRows -Rows $rows -ProjectRoot $rootIteration)
@@ -965,7 +1116,10 @@ function Read-AzDevOpsSetupInputs {
     $State.Team = Read-AzDevOpsSetupTeam -State $State
 
     Write-Host ""
-    Write-Host "  OK  AZ_USER_EMAIL = $($State.Email)" -ForegroundColor Green
+    if ($State.Email) {
+        Write-Host "  OK  AZ_USER_EMAIL = $($State.Email)" -ForegroundColor Green
+    }
+
     Write-Host "  OK  AZ_AREA       = $($State.Area)" -ForegroundColor Green
     Write-Host "  OK  AZ_ITERATION  = $($State.Iteration)" -ForegroundColor Green
 
@@ -1012,6 +1166,97 @@ function Set-AzDevOpsSetupSessionEnv {
 }
 
 
+function Read-AzDevOpsSetupStrayDecision {
+    # Private. Tells the user about hand-written load lines outside the block
+    # and asks whether to comment them out. $false when there are none.
+    param([object[]] $Strays)
+
+    if ($null -eq $Strays -or $Strays.Count -eq 0) {
+        return $false
+    }
+
+    Write-Host "  !   This profile already loads azure-powcuts outside the managed block:" -ForegroundColor Yellow
+
+    foreach ($stray in $Strays) {
+        Write-Host "        line $($stray.LineNumber): $($stray.Text)" -ForegroundColor Yellow
+    }
+
+    Write-Host "      Left as-is, the suite would load twice (startup sync and digest run twice)."
+
+    $disable = Read-AzDevOpsYesNo -Prompt 'Comment out those line(s)?'
+    return $disable
+}
+
+
+function Write-AzDevOpsSetupPreview {
+    # Private. Shows where the block is going, what will happen to the file,
+    # and the exact block - everything the confirmation that follows covers.
+    param(
+        [Parameter(Mandatory)] [string] $ProfilePath,
+        [Parameter(Mandatory)] [string[]] $BlockLines,
+        [Parameter(Mandatory)] [bool] $ProfileChanged
+    )
+
+    $profileExists = Test-Path -LiteralPath $ProfilePath
+
+    Write-Host ""
+    Write-Host "    Profile: $ProfilePath" -ForegroundColor Cyan
+
+    if (-not $profileExists) {
+        Write-Host "    (does not exist yet - it will be created)" -ForegroundColor DarkGray
+    } elseif ($ProfileChanged) {
+        Write-Host "    (a timestamped backup is saved beside it first)" -ForegroundColor DarkGray
+    } else {
+        Write-Host "    (already up to date - the file will not be rewritten)" -ForegroundColor DarkGray
+    }
+
+    Write-Host ""
+
+    foreach ($line in $BlockLines) {
+        Write-Host "      $line" -ForegroundColor White
+    }
+
+    Write-Host ""
+}
+
+
+function Write-AzDevOpsSetupProfileChange {
+    # Private. Saves the rewritten profile and records what happened for the
+    # closing summary. Returns $false - after saying why - when the backup or
+    # the write fails, so nothing is reported as written that wasn't.
+    param(
+        [Parameter(Mandatory)] [hashtable] $State,
+        [Parameter(Mandatory)] $Update,
+        [Parameter(Mandatory)] [System.Text.Encoding] $Encoding
+    )
+
+    $profilePath = $State.ProfilePath
+    $actionLabel = $Update.Action.ToLower()
+
+    try {
+        $backupPath = Save-AzDevOpsSetupProfile -Path $profilePath -Text $Update.Text -Encoding $Encoding
+    }
+    catch {
+        Write-Host "  X   Couldn't write ${profilePath}: $($_.Exception.Message)" -ForegroundColor Red
+        return $false
+    }
+
+    Write-Host "  OK  Profile block written ($actionLabel)" -ForegroundColor Green
+    $State.Summary.Add("Profile block $actionLabel in $profilePath")
+
+    if ($backupPath) {
+        Write-Host "  OK  Backup: $backupPath" -ForegroundColor Green
+        $State.Summary.Add("Profile backup at $backupPath")
+    }
+
+    if ($Update.StrayCount -gt 0) {
+        $State.Summary.Add("Commented out $($Update.StrayCount) older azure-powcuts load line(s) in the profile")
+    }
+
+    return $true
+}
+
+
 function Save-AzDevOpsSetupConfiguration {
     # The one step that changes the machine: previews the profile block, asks
     # once, then writes the profile (backup first), sets the az devops
@@ -1027,83 +1272,59 @@ function Save-AzDevOpsSetupConfiguration {
     $existing = Read-AzDevOpsSetupProfileText -Path $profilePath -Encoding $encoding
     $strays   = @(Get-AzDevOpsSetupStrayLines -Text $existing)
 
-    $disableStray = $false
-    if ($strays.Count -gt 0) {
-        Write-Host "  !   This profile already loads azure-powcuts outside the managed block:" -ForegroundColor Yellow
-        foreach ($stray in $strays) {
-            Write-Host "        line $($stray.LineNumber): $($stray.Text)" -ForegroundColor Yellow
-        }
-        Write-Host "      Left as-is, the suite would load twice (startup sync and digest run twice)."
+    $disableStray = Read-AzDevOpsSetupStrayDecision -Strays $strays
+    $update       = Update-AzDevOpsSetupProfileText -Text $existing -BlockLines $blockLines -DisableStray:$disableStray
 
-        $disableStray = Read-AzDevOpsYesNo -Prompt 'Comment out those line(s)?'
-    }
-
-    $update = Update-AzDevOpsSetupProfileText -Text $existing -BlockLines $blockLines -DisableStray:$disableStray
-
-    if ($update.Action -eq 'Malformed') {
+    if ($update.Action -eq $script:AzDevOpsSetupActionMalformed) {
         Write-Host "  X   $profilePath has an azure-powcuts marker line without its pair." -ForegroundColor Red
         Write-Host "      Remove the leftover '$($script:AzDevOpsSetupBlockStart)' / '$($script:AzDevOpsSetupBlockEnd)' line, then re-run."
-        $stepResult = New-AzDevOpsStepResult -Ok $false -FailMessage 'profile block markers are unbalanced'
-        return $stepResult
+
+        $malformed = New-AzDevOpsStepResult -Ok $false -FailMessage 'profile block markers are unbalanced'
+        return $malformed
     }
 
     $errorsBefore = Get-AzDevOpsSetupParseErrorCount -Text $existing
     $errorsAfter  = Get-AzDevOpsSetupParseErrorCount -Text $update.Text
+
     if ($errorsAfter -gt $errorsBefore) {
         Write-Host "  X   The updated profile would not parse, so nothing was written." -ForegroundColor Red
-        $stepResult = New-AzDevOpsStepResult -Ok $false -FailMessage 'generated profile failed its syntax check'
-        return $stepResult
+
+        if ($disableStray) {
+            Write-Host "      Commenting out the older load line is what broke it. Re-run and answer no to that question, then remove the line by hand."
+        }
+
+        $unparseable = New-AzDevOpsStepResult -Ok $false -FailMessage 'generated profile failed its syntax check'
+        return $unparseable
     }
 
-    $profileExists  = Test-Path -LiteralPath $profilePath
     $profileChanged = $update.Text -cne $existing
-
-    Write-Host ""
-    Write-Host "    Profile: $profilePath" -ForegroundColor Cyan
-    if (-not $profileExists) {
-        Write-Host "    (does not exist yet - it will be created)" -ForegroundColor DarkGray
-    } elseif ($profileChanged) {
-        Write-Host "    (a timestamped backup is saved beside it first)" -ForegroundColor DarkGray
-    } else {
-        Write-Host "    (already up to date - the file will not be rewritten)" -ForegroundColor DarkGray
-    }
-
-    Write-Host ""
-    foreach ($line in $blockLines) {
-        Write-Host "      $line" -ForegroundColor White
-    }
-    Write-Host ""
+    Write-AzDevOpsSetupPreview -ProfilePath $profilePath -BlockLines $blockLines -ProfileChanged $profileChanged
 
     $question = "Write this block to your profile and set the az devops defaults to '$($State.Project)'?"
     if (-not (Read-AzDevOpsYesNo -Prompt $question)) {
         Write-Host "    Nothing was changed."
-        $stepResult = New-AzDevOpsStepResult -Ok $false -FailMessage 'profile write declined'
-        return $stepResult
+
+        $declined = New-AzDevOpsStepResult -Ok $false -FailMessage 'profile write declined'
+        return $declined
     }
 
     if ($profileChanged) {
-        $backupPath = Save-AzDevOpsSetupProfile -Path $profilePath -Text $update.Text -Encoding $encoding
+        $written = Write-AzDevOpsSetupProfileChange -State $State -Update $update -Encoding $encoding
 
-        Write-Host "  OK  Profile block written ($($update.Action.ToLower()))" -ForegroundColor Green
-        $State.Summary.Add("Profile block $($update.Action.ToLower()) in $profilePath")
-
-        if ($backupPath) {
-            Write-Host "  OK  Backup: $backupPath" -ForegroundColor Green
-            $State.Summary.Add("Profile backup at $backupPath")
-        }
-
-        if ($update.StrayCount -gt 0) {
-            $State.Summary.Add("Commented out $($update.StrayCount) older azure-powcuts load line(s) in the profile")
+        if (-not $written) {
+            $writeFailed = New-AzDevOpsStepResult -Ok $false -FailMessage 'profile could not be written (nothing else was changed)'
+            return $writeFailed
         }
     } else {
         Write-Host "  OK  Profile block already up to date" -ForegroundColor Green
     }
 
-    $configured = Set-AzDevOpsConfiguredDefaults -Org $State.Org -Project $State.Project
+    $configured = Set-AzDevOpsConfiguredDefaults -Organization $State.Org -Project $State.Project
     if (-not $configured.Ok) {
         Write-Host "  X   az devops configure failed: $($configured.Output)" -ForegroundColor Red
-        $stepResult = New-AzDevOpsStepResult -Ok $false -FailMessage 'az devops configure failed (the profile block is already written)'
-        return $stepResult
+
+        $configureFailed = New-AzDevOpsStepResult -Ok $false -FailMessage 'az devops configure failed (the profile block is already written)'
+        return $configureFailed
     }
 
     Write-Host "  OK  az devops defaults set" -ForegroundColor Green
@@ -1113,8 +1334,27 @@ function Save-AzDevOpsSetupConfiguration {
     Clear-AzDevOpsClassificationMemo
     Clear-AzDevOpsAuthMemo
 
-    $stepResult = New-AzDevOpsStepResult -Ok $true
-    return $stepResult
+    $saved = New-AzDevOpsStepResult -Ok $true
+    return $saved
+}
+
+
+function Get-AzDevOpsSetupFailedDatasetNames {
+    # Private. Names of the datasets the sync just recorded as failed.
+    # az-Sync-AzDevOpsCache writes last-sync.json even when some fail, so the
+    # file existing is not proof the cache is complete.
+    param([Parameter(Mandatory)] [string] $LastSyncPath)
+
+    try {
+        $lastSync = Get-Content -LiteralPath $LastSyncPath -Raw | ConvertFrom-Json
+    }
+    catch {
+        return @()
+    }
+
+    $errored = @(Get-AzDevOpsErroredDatasets -CacheAge $lastSync)
+    $names   = @($errored | ForEach-Object { $_.Name })
+    return $names
 }
 
 
@@ -1137,14 +1377,25 @@ function Invoke-AzDevOpsSetupFirstSync {
 
     if (-not $syncRecorded) {
         Write-Host "  X   The sync did not finish." -ForegroundColor Red
-        $stepResult = New-AzDevOpsStepResult -Ok $false -FailMessage 'first cache sync did not complete (run az-Sync-AzDevOpsCache to retry)'
-        return $stepResult
+
+        $notSynced = New-AzDevOpsStepResult -Ok $false -FailMessage 'first cache sync did not complete (run az-Sync-AzDevOpsCache to retry)'
+        return $notSynced
     }
 
-    Write-Host "  OK  Cache synced" -ForegroundColor Green
-    $State.Summary.Add("Cache synced to $($paths.Dir)")
-    $stepResult = New-AzDevOpsStepResult -Ok $true
-    return $stepResult
+    $failedNames = @(Get-AzDevOpsSetupFailedDatasetNames -LastSyncPath $paths.LastSync)
+
+    if ($failedNames.Count -gt 0) {
+        $failedList = $failedNames -join ', '
+        Write-Host "  !   Partial sync - these datasets failed: $failedList" -ForegroundColor Yellow
+        Write-Host "      The rest is usable. Run az-Sync-AzDevOpsCache to retry; details are in $($paths.Log)"
+        $State.Summary.Add("Cache partly synced to $($paths.Dir) (failed: $failedList)")
+    } else {
+        Write-Host "  OK  Cache synced" -ForegroundColor Green
+        $State.Summary.Add("Cache synced to $($paths.Dir)")
+    }
+
+    $synced = New-AzDevOpsStepResult -Ok $true
+    return $synced
 }
 
 
@@ -1177,18 +1428,22 @@ function Write-AzDevOpsSetupSummary {
 
     Write-Host ""
     Write-Host "What was done:" -ForegroundColor Cyan
+
     foreach ($entry in $State.Summary) {
         Write-Host "  - $entry"
     }
 
     $otherProfiles = @(Get-AzDevOpsSetupOtherProfileHits -ProfilePath $State.ProfilePath)
+
     if ($otherProfiles.Count -gt 0) {
         Write-Host ""
         Write-Host "Heads up - these profiles also load azure-powcuts, so it would load twice in those hosts:" -ForegroundColor Yellow
+
         foreach ($otherProfile in $otherProfiles) {
             Write-Host "  - $otherProfile" -ForegroundColor Yellow
         }
-        Write-Host "  Remove the azure_powcuts_home.ps1 line from each; the block in $($State.ProfilePath) covers every host."
+
+        Write-Host "  Remove the $($script:AzDevOpsSetupHomeFile) line from each; the block in $($State.ProfilePath) covers every host."
     }
 
     Write-Host ""
@@ -1219,6 +1474,11 @@ function az-Initialize-AzurePowcuts {
     if (-not $ProfilePath) {
         $ProfilePath = $PROFILE.CurrentUserAllHosts
     }
+
+    # The profile is read and written through .NET file APIs, which resolve a
+    # relative path against the process directory (not the PowerShell
+    # location) and don't expand '~'. Make it absolute once, up front.
+    $ProfilePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProfilePath)
 
     $repoRoot = Split-Path -Parent $PSScriptRoot
     $homePath = Join-Path $repoRoot $script:AzDevOpsSetupHomeFile
@@ -1258,25 +1518,28 @@ function az-Initialize-AzurePowcuts {
     # hardcoded scriptblock invoking a known function; nothing here accepts
     # untrusted input, so & $step.Action below has no injection surface.
     $steps = @(
-        @{ Num = 1; Name = 'Azure CLI'; Action = { az-Confirm-AzDevOpsCli } },
-        @{ Num = 2; Name = 'azure-devops extension'; Action = { az-Confirm-AzDevOpsExtension } },
-        @{ Num = 3; Name = 'Azure login session'; Action = { az-Confirm-AzDevOpsLogin } },
-        @{ Num = 4; Name = 'Grid pickers (optional)'; Action = { Confirm-AzDevOpsSetupGridTools -State $state } },
-        @{ Num = 5; Name = 'Your Azure DevOps project'; Action = { Read-AzDevOpsSetupProject -State $state } },
-        @{ Num = 6; Name = 'Email, area, iteration, team'; Action = { Read-AzDevOpsSetupInputs -State $state } },
-        @{ Num = 7; Name = 'PowerShell profile + az devops defaults'; Action = { Save-AzDevOpsSetupConfiguration -State $state } },
-        @{ Num = 8; Name = 'Query files + first cache sync'; Action = { Invoke-AzDevOpsSetupFirstSync -State $state } },
-        @{ Num = 9; Name = 'Verify with az-Connect-AzDevOps'; Action = { Confirm-AzDevOpsSetupConnection -State $state } }
+        @{ Name = 'Azure CLI'; Action = { az-Confirm-AzDevOpsCli } },
+        @{ Name = 'azure-devops extension'; Action = { az-Confirm-AzDevOpsExtension } },
+        @{ Name = 'Azure login session'; Action = { az-Confirm-AzDevOpsLogin } },
+        @{ Name = 'Grid pickers (optional)'; Action = { Confirm-AzDevOpsSetupGridTools -State $state } },
+        @{ Name = 'Your Azure DevOps project'; Action = { Read-AzDevOpsSetupProject -State $state } },
+        @{ Name = 'Email, area, iteration, team'; Action = { Read-AzDevOpsSetupInputs -State $state } },
+        @{ Name = 'PowerShell profile + az devops defaults'; Action = { Save-AzDevOpsSetupConfiguration -State $state } },
+        @{ Name = 'Query files + first cache sync'; Action = { Invoke-AzDevOpsSetupFirstSync -State $state } },
+        @{ Name = 'Verify with az-Connect-AzDevOps'; Action = { Confirm-AzDevOpsSetupConnection -State $state } }
     )
 
-    foreach ($step in $steps) {
+    for ($i = 0; $i -lt $steps.Count; $i++) {
+        $step       = $steps[$i]
+        $stepNumber = $i + 1
+
         Write-Host ""
-        Write-Host "Setup step $($step.Num) of $($steps.Count) - $($step.Name)" -ForegroundColor White
+        Write-Host "Setup step $stepNumber of $($steps.Count) - $($step.Name)" -ForegroundColor White
 
         $result = & $step.Action
         if (-not $result.Ok) {
             Write-Host ""
-            Write-Host "SETUP NOT FINISHED - stopped at step $($step.Num) ($($step.Name)): $($result.FailMessage)" -ForegroundColor Red
+            Write-Host "SETUP NOT FINISHED - stopped at step $stepNumber ($($step.Name)): $($result.FailMessage)" -ForegroundColor Red
             Write-Host "Earlier steps are kept. Run az-Initialize-AzurePowcuts (or pwsh ./setup.ps1) to pick up from here."
             return
         }

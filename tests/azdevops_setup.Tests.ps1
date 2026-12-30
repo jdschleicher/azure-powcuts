@@ -76,6 +76,16 @@ Describe 'ConvertFrom-AzDevOpsProjectUrl' {
         @{ Url = 'https://myorg.vsrm.visualstudio.com/MyProject' }
         @{ Url = 'https://tfs.example.com/tfs/DefaultCollection/MyProject' }
         @{ Url = 'ftp://dev.azure.com/myorg/MyProject' }
+        @{ Url = 'https://dev.azure.com/myorg/Proj%26calc' }
+        @{ Url = 'https://dev.azure.com/myorg/Proj%7Ccalc' }
+        @{ Url = 'https://dev.azure.com/myorg/a%22b' }
+        @{ Url = 'https://dev.azure.com/myorg/a%0Ab' }
+        @{ Url = 'https://dev.azure.com/myorg/a%25PATH%25' }
+        @{ Url = 'https://dev.azure.com/myorg/a%5Eb' }
+        @{ Url = 'https://dev.azure.com/myorg/--help' }
+        @{ Url = 'https://dev.azure.com/my%26org/MyProject' }
+        @{ Url = 'https://dev.azure.com/-org/MyProject' }
+        @{ Url = 'https://dev.azure.com/my%20org/MyProject' }
     ) {
         $parsed = ConvertFrom-AzDevOpsProjectUrl -Url $Url
 
@@ -83,11 +93,11 @@ Describe 'ConvertFrom-AzDevOpsProjectUrl' {
     }
 
     It 'round-trips through ConvertTo-AzDevOpsProjectUrl' {
-        $url    = ConvertTo-AzDevOpsProjectUrl -Org 'https://dev.azure.com/myorg' -Project 'My Project & Co'
+        $url    = ConvertTo-AzDevOpsProjectUrl -Org 'https://dev.azure.com/myorg' -Project 'Über Project (v2) - A_b.c'
         $parsed = ConvertFrom-AzDevOpsProjectUrl -Url $url
 
         $parsed.Org     | Should -Be 'https://dev.azure.com/myorg'
-        $parsed.Project | Should -Be 'My Project & Co'
+        $parsed.Project | Should -Be 'Über Project (v2) - A_b.c'
     }
 }
 
@@ -143,6 +153,25 @@ Describe 'Format-AzDevOpsSetupBlock' {
         $literal    = ($assignment -split '=', 2)[1].Trim()
         $evaluated  = [scriptblock]::Create($literal).Invoke()[0]
         $evaluated | Should -BeExactly $Value
+    }
+}
+
+
+Describe 'ConvertTo-AzDevOpsSetupLiteral' {
+
+    It 'drops line breaks and other control characters, so a value cannot forge a marker line' {
+        $value   = "Proj`r`n# <<< azure-powcuts <<<`nRemove-Item x`t!"
+        $literal = ConvertTo-AzDevOpsSetupLiteral -Value $value
+
+        $literal | Should -Not -Match '[\r\n\t]'
+        $literal | Should -BeExactly "'Proj# <<< azure-powcuts <<<Remove-Item x!'"
+
+        $block  = New-TestBlock -Settings @{ AZ_AREA = $value }
+        $first  = Update-AzDevOpsSetupProfileText -Text "Set-Alias g git`n" -BlockLines $block
+        $second = Update-AzDevOpsSetupProfileText -Text $first.Text -BlockLines $block
+
+        $second.Text | Should -BeExactly $first.Text
+        Get-BlockCount -Text $second.Text | Should -Be 1
     }
 }
 
@@ -232,6 +261,16 @@ Describe 'Update-AzDevOpsSetupProfileText' {
         $again.Text   | Should -BeExactly $update.Text
     }
 
+    It 'moves an existing block that sits before a guarded bashcuts one-liner' {
+        $block    = New-TestBlock
+        $existing = ($block -join "`n") + "`nif (Test-Path '/git/bashcuts/home.ps1') { . '/git/bashcuts/home.ps1' }`n"
+
+        $update = Update-AzDevOpsSetupProfileText -Text $existing -BlockLines $block
+
+        $update.Action | Should -Be 'Moved'
+        Get-AzDevOpsSetupParseErrorCount -Text $update.Text | Should -Be 0
+    }
+
     It 'does not treat an azure-powcuts clone under a bashcuts folder as bashcuts' {
         $block    = New-TestBlock
         $existing = ($block -join "`n") + "`n# . '/git/bashcuts-stuff/azure_powcuts_home.ps1'`n"
@@ -274,6 +313,20 @@ Describe 'Stray dot-source handling' {
 
         $update.StrayCount | Should -Be 1
         @(Get-AzDevOpsSetupStrayLines -Text $update.Text).Count | Should -Be 0
+    }
+
+    It 'finds and disables a guarded one-liner' {
+        $guarded = "`$p = '/git/azure-powcuts'`nif (Test-Path `$p) { . `$p/azure_powcuts_home.ps1 }`nSet-Alias g git`n"
+
+        $strays = @(Get-AzDevOpsSetupStrayLines -Text $guarded)
+        $strays.Count         | Should -Be 1
+        $strays[0].LineNumber | Should -Be 2
+
+        $update = Update-AzDevOpsSetupProfileText -Text $guarded -BlockLines (New-TestBlock) -DisableStray
+
+        @(Get-AzDevOpsSetupStrayLines -Text $update.Text).Count | Should -Be 0
+        Get-AzDevOpsSetupParseErrorCount -Text $update.Text      | Should -Be 0
+        $update.Text | Should -Match '(?m)^Set-Alias g git$'
     }
 
     It 'ignores the dot-source inside the managed block, comments, and other files' {
@@ -381,6 +434,14 @@ Describe 'Profile file round trip' {
 
         $writtenBytes = [System.IO.File]::ReadAllBytes($script:Profile)
         $writtenBytes[0..($originalBytes.Length - 1)] | Should -Be $originalBytes
+    }
+
+    It 'throws instead of reporting success when the profile cannot be written' {
+        # A directory where the profile file should be makes the write fail.
+        New-Item -ItemType Directory -Path $script:Profile -Force | Out-Null
+        $encoding = New-Object System.Text.UTF8Encoding($false)
+
+        { Save-AzDevOpsSetupProfile -Path $script:Profile -Text 'x' -Encoding $encoding } | Should -Throw
     }
 
     It 'reports other profile scripts in the folder that already load the suite' {
