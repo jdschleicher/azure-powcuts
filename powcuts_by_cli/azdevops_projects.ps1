@@ -585,12 +585,10 @@ function az-Use-AzDevOpsProject {
         if (Get-Command az -ErrorAction SilentlyContinue) {
             $org     = [string]$config['Org']
             $project = [string]$config['Project']
-            $configureOutput = az devops configure --defaults "organization=$org" "project=$project" 2>&1
-            if ($LASTEXITCODE -ne 0 -and -not $Quiet) {
+            $configured = Set-AzDevOpsConfiguredDefaults -Org $org -Project $project
+            if (-not $configured.Ok -and -not $Quiet) {
                 Write-Host "  !  az devops configure failed (env vars still set):" -ForegroundColor Yellow
-                Write-Host "     $configureOutput" -ForegroundColor Yellow
-            } else {
-                $global:AzDevOpsCachedConfiguredDefaults = $null
+                Write-Host "     $($configured.Output)" -ForegroundColor Yellow
             }
         } elseif (-not $Quiet) {
             Write-Host "  !  az CLI not on PATH - `az devops configure` skipped." -ForegroundColor Yellow

@@ -125,6 +125,31 @@ function Get-AzDevOpsConfiguredDefaults {
 }
 
 
+function Set-AzDevOpsConfiguredDefaults {
+    # Writes the org URL and project name to `az devops configure --defaults`
+    # and drops the per-session cache Get-AzDevOpsConfiguredDefaults keeps, so
+    # the next read sees the new values. Returns { Ok; Output } - Output is
+    # az's own message, for the caller to show when Ok is $false.
+    param(
+        [Parameter(Mandatory)] [string] $Org,
+        [Parameter(Mandatory)] [string] $Project
+    )
+
+    $configureOutput = az devops configure --defaults "organization=$Org" "project=$Project" 2>&1
+    $ok = $LASTEXITCODE -eq 0
+
+    if ($ok) {
+        $global:AzDevOpsCachedConfiguredDefaults = $null
+    }
+
+    $result = [PSCustomObject]@{
+        Ok     = $ok
+        Output = "$configureOutput"
+    }
+    return $result
+}
+
+
 function ConvertTo-AzDevOpsNativeArgList {
     # Escapes embedded double quotes in each native-command argument so values
     # survive the hand-off to the az CLI intact. PowerShell does not escape an
@@ -259,13 +284,53 @@ function Get-AzDevOpsClassificationList {
     # the prior Iteration/Area twin pair so callers express the kind via -Kind
     # rather than choosing between two near-identical functions (CLAUDE.md
     # extract-repeated-branches rule for parallel function pairs).
+    #
+    # -Organization / -Project scope the call explicitly instead of relying on
+    # the configured defaults - used by az-Initialize-AzurePowcuts, which reads
+    # the lists before it changes those defaults.
     param(
         [Parameter(Mandatory)] [ValidateSet('Iteration', 'Area')] [string] $Kind,
-        [int] $Depth = 5
+        [int] $Depth = 5,
+        [string] $Organization,
+        [string] $Project
     )
 
     $subcommand = $Kind.ToLower()
-    $result = Invoke-AzDevOpsAzJson -ArgList @('boards', $subcommand, 'project', 'list', '--depth', "$Depth")
+    $argList = @('boards', $subcommand, 'project', 'list', '--depth', "$Depth")
+
+    if ($Organization) {
+        $argList += @('--organization', $Organization)
+    }
+
+    if ($Project) {
+        $argList += @('--project', $Project)
+    }
+
+    $result = Invoke-AzDevOpsAzJson -ArgList $argList
+    return $result
+}
+
+
+function Get-AzDevOpsProjectInfo {
+    # `az devops project show` wrapper. Explicitly scoped, so it works before
+    # any defaults are configured; a non-zero ExitCode means the project does
+    # not exist in that org or the signed-in account cannot open it.
+    param(
+        [Parameter(Mandatory)] [string] $Organization,
+        [Parameter(Mandatory)] [string] $Project
+    )
+
+    $result = Invoke-AzDevOpsAzJson -ArgList @('devops', 'project', 'show', '--project', $Project, '--organization', $Organization)
+    return $result
+}
+
+
+function Get-AzDevOpsProjectList {
+    # `az devops project list` wrapper - every project in the org that the
+    # signed-in account can see. The names are under .value[].name.
+    param([Parameter(Mandatory)] [string] $Organization)
+
+    $result = Invoke-AzDevOpsAzJson -ArgList @('devops', 'project', 'list', '--organization', $Organization)
     return $result
 }
 

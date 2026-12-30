@@ -64,6 +64,20 @@ $script:AzDevOpsHelpCatalog = @(
     # --- Onboarding --------------------------------------------------------
 
     [PSCustomObject]@{
+        Name          = 'az-Initialize-AzurePowcuts'
+        File          = 'powcuts_by_cli/azdevops_setup.ps1'
+        Phase         = 'Onboarding'
+        Order         = 0
+        Purpose       = 'White-glove setup: installs prerequisites, reads org + project from a URL, writes $profile, first sync'
+        Args          = '[-ProjectUrl <url>] [-ProfilePath <path>]'
+        Example       = "az-Initialize-AzurePowcuts 'https://dev.azure.com/myorg/My%20Project'"
+        RunsBefore    = 'az-Connect-AzDevOps'
+        RequiresSync  = 'No'
+        DiagramAnchor = '#14-az-initialize-azurepowcuts--white-glove-setup'
+        Issues        = @()
+    },
+
+    [PSCustomObject]@{
         Name          = 'az-Connect-AzDevOps'
         File          = 'powcuts_by_cli/azdevops_auth.ps1'
         Phase         = 'Onboarding'

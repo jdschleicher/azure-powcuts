@@ -35,24 +35,88 @@ This started inside [bashcuts](https://github.com/jdschleicher/bashcuts) and mov
    git clone https://github.com/jdschleicher/azure-powcuts.git
    ```
 
-2. Open your profile with `code $profile`. If you don't have one yet, see [Managing your PowerShell profile](#managing-your-powershell-profile).
-
-3. Add this line, with the path to your clone:
+2. Run the setup script from the clone and paste your Azure DevOps project URL when asked:
 
    ```powershell
-   . 'C:\git\azure-powcuts\azure_powcuts_home.ps1'
+   cd azure-powcuts
+   pwsh ./setup.ps1
    ```
 
-4. Open a new PowerShell terminal and run:
+3. Open a new PowerShell terminal and run:
 
    ```powershell
+   az-Show-Assigned      # your work items
    az-help               # browse every command
-   az-Connect-AzDevOps   # check your Azure DevOps setup
    ```
 
 Commands are named `az-Verb-Noun`, so type a prefix such as `az-Show-` and press tab twice to see what's available.
 
 To update, run `git pull` in the clone and open a new terminal.
+
+## What the setup script does
+
+`setup.ps1` needs PowerShell 7 or later. It walks nine steps and stops at the first one that fails or that you decline, naming the step. Run it again to pick up where it stopped.
+
+| Step | What happens |
+|---|---|
+| 1. Azure CLI | If `az` is missing, offers to install it with `winget` (Windows) or `brew` (macOS). On Linux it prints the install command for you to run. |
+| 2. `azure-devops` extension | Offers to install it. |
+| 3. Sign-in | Offers to run `az login`. |
+| 4. Grid pickers | Offers to install `Microsoft.PowerShell.ConsoleGuiTools`. Optional: decline and every picker uses a numbered menu. |
+| 5. Project | Asks for your project URL and reads the org and project from it, then confirms you can open the project. |
+| 6. Your defaults | Email (pre-filled from your `az` sign-in), then area and iteration picked from the project's own lists, then optional extra teammates. |
+| 7. Profile | Shows the block it will write, and asks once. On yes it backs up your profile, writes the block, and sets `az devops configure --defaults`. |
+| 8. First sync | Seeds the query and template files and fills the cache. |
+| 9. Verify | Runs `az-Connect-AzDevOps`. |
+
+**The URL** can be copied from the address bar on any board, backlog, or work item. These all work:
+
+```text
+https://dev.azure.com/myorg/My%20Project
+https://dev.azure.com/myorg/My%20Project/_workitems/edit/1234
+https://myorg.visualstudio.com/My%20Project
+https://dev.azure.com/myorg            (you then pick the project from a list)
+```
+
+To skip the prompt, pass it: `pwsh ./setup.ps1 'https://dev.azure.com/myorg/My%20Project'`.
+
+**The profile block** goes in `$PROFILE.CurrentUserAllHosts`, the profile that both a standalone terminal and the VS Code terminal load. The file and its folder are created if they don't exist. The block looks like this:
+
+```powershell
+# >>> azure-powcuts >>>
+# Managed by az-Initialize-AzurePowcuts. Re-run it to change these values; edits inside this block are overwritten.
+$env:AZ_DEVOPS_ORG = 'https://dev.azure.com/myorg'
+$env:AZ_PROJECT    = 'My Project'
+$env:AZ_USER_EMAIL = 'you@example.com'
+$env:AZ_AREA       = 'My Project\My Team'
+$env:AZ_ITERATION  = 'My Project\Sprint 42'
+. 'C:\git\azure-powcuts\azure_powcuts_home.ps1'
+# <<< azure-powcuts <<<
+```
+
+- Nothing outside the two marker lines is changed. Put your own settings, such as `$global:AzDevOpsProjectMap`, below the block.
+- Before each write, the previous profile is copied to `<profile>.azure-powcuts-backup-<timestamp>` beside it.
+- If the profile already has a hand-written `. '...azure_powcuts_home.ps1'` line, setup points it out and offers to comment it out, so the suite doesn't load twice.
+- The block is added at the end of the profile, so it loads after bashcuts when you use both.
+- Until you answer yes at step 7, your profile and your `az devops` defaults are untouched.
+
+**To change project, area, or sprint later**, run `az-Initialize-AzurePowcuts` in any terminal. Every prompt is pre-filled with your current value, and the block is rewritten in place. If you move the clone, run `pwsh ./setup.ps1` from its new location to update the path.
+
+Setup configures one project. To work across several, add a [project map](#azure-devops) below the block.
+
+## Manual install
+
+If you'd rather wire it up yourself:
+
+1. Open your profile with `code $profile`. If you don't have one yet, see [Managing your PowerShell profile](#managing-your-powershell-profile).
+
+2. Add this line, with the path to your clone:
+
+   ```powershell
+   . 'C:\git\azure-powcuts\azure_powcuts_home.ps1'
+   ```
+
+3. Follow [Machine Setup](#machine-setup) for the Azure CLI, then open a new terminal and run `az-Connect-AzDevOps` to check the result.
 
 ***
 
@@ -72,6 +136,8 @@ If your copy of bashcuts still has `powcuts_by_cli/azdevops_*.ps1`, don't load b
 # <a name="machine-setup"></a>Machine Setup: PowerShell Profile & Azure CLI
 
 One-time setup for a new machine: get your PowerShell `$profile` in order, then install and configure the Azure CLI.
+
+> `pwsh ./setup.ps1` does everything in this section for you — see [Install](#install). The steps below are the manual route, and the reference for what setup changes.
 
 ## Managing your PowerShell profile
 
@@ -201,11 +267,11 @@ PowerShell shortcuts in `powcuts_by_cli/azdevops_*.ps1` (split across `azdevops_
 
 ### Prerequisites
 
-The Azure CLI (`az`), the `azure-devops` extension, an active `az login` session, and your org/project defaults (`az devops configure --defaults`) all need to be in place. See **[Machine Setup: PowerShell Profile & Azure CLI](#machine-setup)** for the full from-zero walkthrough — or just run `az-Connect-AzDevOps`, which checks each prerequisite and offers to install the extension / start an `az login` for you on first run.
+The Azure CLI (`az`), the `azure-devops` extension, an active `az login` session, and your org/project defaults (`az devops configure --defaults`) all need to be in place. See **[Machine Setup: PowerShell Profile & Azure CLI](#machine-setup)** for the full from-zero walkthrough — or just run `az-Initialize-AzurePowcuts` (the command behind `pwsh ./setup.ps1`), which puts each one in place for you. `az-Connect-AzDevOps` is the check-only version: it verifies each prerequisite and offers to install the Azure CLI / the extension / start an `az login`.
 
 ### Optional profile environment variables
 
-Add any of these to your PowerShell `$profile` to enable additional features:
+`az-Initialize-AzurePowcuts` writes the first three (and `AZ_TEAM` if you give one) into its profile block for you. To set them by hand instead, add any of these to your PowerShell `$profile`:
 
 ```powershell
 $env:AZ_USER_EMAIL = 'user@example.com'   # enables accurate mentions WIQL

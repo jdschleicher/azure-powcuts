@@ -25,6 +25,7 @@ $azurePowcutsFiles = @(
     'azdevops_schema.ps1'
     'azdevops_openers.ps1'
     'azdevops_projects.ps1'
+    'azdevops_setup.ps1'
     'azdevops_help.ps1'
     'localhost_viewer.ps1'
     'azresources_data.ps1'

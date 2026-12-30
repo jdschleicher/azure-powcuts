@@ -20,7 +20,7 @@
 # e.g. to debug a single failing step). Each returns a [PSCustomObject]
 # with Ok (bool) and FailMessage (string or $null) properties, and prints
 # its own status:
-#   az-Confirm-AzDevOpsCli              - step 1 (CLI on PATH + version echo)
+#   az-Confirm-AzDevOpsCli              - step 1 (CLI on PATH + version echo; offers install)
 #   az-Confirm-AzDevOpsExtension        - step 2 (azure-devops extension; offers install)
 #   az-Confirm-AzDevOpsEnvVars          - step 3 (required $profile env vars set)
 #   az-Confirm-AzDevOpsLogin            - step 4 (az login session; offers login)
@@ -51,7 +51,8 @@
 #   - azure-devops ext : az extension add --name azure-devops
 #
 # First-run:
-#   PS> az-Connect-AzDevOps
+#   PS> az-Initialize-AzurePowcuts   (azdevops_setup.ps1 - does the whole setup)
+#   PS> az-Connect-AzDevOps          (check only)
 #
 # ----------------------------------------------------------------------------
 # Verb coverage matrix (az-Get- / az-Show- / az-Find- across nouns)
@@ -257,21 +258,114 @@ function Read-AzDevOpsYesNo {
 }
 
 
+function Read-AzDevOpsValueOrDefault {
+    # Free-text prompt with a pre-filled answer: shows the default in brackets
+    # and returns it on Enter. Returns '' when the user enters nothing and
+    # there is no default. The reply is trimmed.
+    param(
+        [Parameter(Mandatory)] [string] $Prompt,
+        [string] $Default
+    )
+
+    $label = if ($Default) {
+        "    $Prompt [$Default]"
+    } else {
+        "    $Prompt"
+    }
+
+    $resp = Read-Host $label
+    if (-not $resp -or -not $resp.Trim()) {
+        return $Default
+    }
+
+    $trimmed = $resp.Trim()
+    return $trimmed
+}
+
+
+function Get-AzDevOpsCliInstallPlan {
+    # Private. How to get the Azure CLI onto this platform: the package manager
+    # that can install it unattended (Tool is $null when there isn't one on
+    # this machine), the arguments to pass it, and what to print otherwise.
+    $windowsDocsUrl = 'https://aka.ms/installazurecli'
+    $macDocsUrl     = 'https://aka.ms/installazurecli-mac'
+    $linuxDocsUrl   = 'https://learn.microsoft.com/cli/azure/install-azure-cli-linux'
+
+    if ($IsWindows) {
+        $tool     = 'winget'
+        $toolArgs = @('install', '--exact', '--id', 'Microsoft.AzureCLI')
+        $manual   = 'winget install --exact --id Microsoft.AzureCLI'
+        $docsUrl  = $windowsDocsUrl
+    } elseif ($IsMacOS) {
+        $tool     = 'brew'
+        $toolArgs = @('install', 'azure-cli')
+        $manual   = 'brew install azure-cli'
+        $docsUrl  = $macDocsUrl
+    } else {
+        $tool     = $null
+        $toolArgs = @()
+        $manual   = 'curl -sL https://aka.ms/InstallAzureCLIDeb | sudo bash   # Debian / Ubuntu'
+        $docsUrl  = $linuxDocsUrl
+    }
+
+    if ($tool -and -not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        $tool = $null
+    }
+
+    $plan = [PSCustomObject]@{
+        Tool     = $tool
+        ToolArgs = $toolArgs
+        Manual   = $manual
+        DocsUrl  = $docsUrl
+    }
+    return $plan
+}
+
+
+function Update-AzDevOpsSessionPath {
+    # Private. A Windows installer adds `az` to the registry PATH, which a
+    # running session never re-reads. Rebuild this session's PATH from the
+    # machine + user values so the freshly-installed CLI resolves without a
+    # restart. No-op elsewhere (brew installs into a folder already on PATH).
+    if (-not $IsWindows) {
+        return
+    }
+
+    $pathSeparator = [System.IO.Path]::PathSeparator
+    $machinePath   = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $userPath      = [Environment]::GetEnvironmentVariable('Path', 'User')
+
+    $env:Path = "$machinePath$pathSeparator$userPath"
+}
+
+
 function az-Confirm-AzDevOpsCli {
     if (-not (Test-AzDevOpsCliPresent)) {
-        Write-Host "  X az CLI not on PATH" -ForegroundColor Red
-        if ($IsWindows) {
-            Write-Host "    Install via: winget install Microsoft.AzureCLI"
-            Write-Host "    Or see: https://aka.ms/installazurecli"
+        $plan = Get-AzDevOpsCliInstallPlan
+        $installAccepted = $false
+
+        if ($plan.Tool) {
+            Write-Host "  !  az CLI not on PATH" -ForegroundColor Yellow
+            $installAccepted = Read-AzDevOpsYesNo -Prompt "Install the Azure CLI now with '$($plan.Manual)'?"
         }
-        elseif ($IsMacOS) {
-            Write-Host "    Install via: brew install azure-cli"
-            Write-Host "    Or see: https://aka.ms/installazurecli-mac"
+
+        if ($installAccepted) {
+            $toolArgs = $plan.ToolArgs
+            & $plan.Tool @toolArgs | Out-Host
+            Update-AzDevOpsSessionPath
         }
-        else {
-            Write-Host "    See: https://learn.microsoft.com/cli/azure/install-azure-cli-linux"
+
+        if (-not (Test-AzDevOpsCliPresent)) {
+            Write-Host "  X az CLI not on PATH" -ForegroundColor Red
+            Write-Host "    Install via: $($plan.Manual)"
+            Write-Host "    Or see: $($plan.DocsUrl)"
+
+            if ($installAccepted) {
+                Write-Host "    If the install just finished, open a new terminal and run this again."
+            }
+
+            return New-AzDevOpsStepResult -Ok $false -FailMessage 'az CLI missing'
         }
-        return New-AzDevOpsStepResult -Ok $false -FailMessage 'az CLI missing'
     }
     $azVersion = (az version --output json 2>$null | ConvertFrom-Json).'azure-cli'
     Write-Host "  OK  az CLI present (v$azVersion)" -ForegroundColor Green
