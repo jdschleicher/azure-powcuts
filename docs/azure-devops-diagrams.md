@@ -951,11 +951,21 @@ graph LR
     RestFail[New-AzDevOpsRestFailure]:::priv
     RestErrMsg[Get-AzDevOpsRestErrorMessage]:::priv
     RestSend[Send-AzDevOpsRestRequest]:::priv
+    RestRefusal[Get-AzDevOpsRestRefusalMessage]:::priv
+    RestOrgOk[Test-AzDevOpsRestOrgUrl]:::priv
+    RestPathOk[Test-AzDevOpsRestPath]:::priv
+    RestCred[ConvertTo-AzDevOpsRestBasicCredential]:::priv
+    RestOkStatus[Test-AzDevOpsRestSuccessStatus]:::priv
+    RestSignIn[Test-AzDevOpsRestSignInPage]:::priv
+    RestErrText[Format-AzDevOpsRestErrorText]:::priv
+    RestStatusLbl[Get-AzDevOpsRestStatusLabel]:::priv
 
     %% Query echo helpers (azdevops_db.ps1)
     CmdDisp[Format-AzDevOpsCommandDisplay]:::priv
     CmdHead[Get-AzDevOpsCommandHeadline]:::priv
     EchoLn[Write-AzDevOpsQueryEcho]:::priv
+    QuerySum[Write-AzDevOpsQuerySummary]:::priv
+    Envelope[New-AzDevOpsResultEnvelope]:::priv
     ConvNative[ConvertTo-AzDevOpsNativeArgList]:::priv
 
     %% Daily-viewer backend (daily_viewer.ps1) — live per-tile query seam
@@ -1275,17 +1285,32 @@ graph LR
     AzJson --> EchoLn
     AzJson --> ConvNative
     AzJson --> Spinner --> Az
+    AzJson --> QuerySum --> EchoLn
+    AzJson --> Envelope
     RestJson --> Transport
     RestJson --> RestToken
     RestJson --> RestScope --> ActCfg
+    RestJson --> RestRefusal
+    RestRefusal --> RestOrgOk
+    RestRefusal --> RestPathOk
     RestJson --> RestFail --> EchoLn
+    RestFail --> Envelope
     RestJson --> RestUrl
-    RestJson --> RestHeader
-    RestJson --> RestMask --> RestHeader
-    RestJson --> RestHint
-    RestJson --> RestErrMsg
+    RestJson --> RestHeader --> RestCred
+    RestJson --> RestMask --> RestCred
     RestJson --> EchoLn
     RestJson --> Spinner --> RestSend --> RestApi
+    RestSend --> RestOkStatus
+    RestJson --> RestOkStatus
+    RestJson --> RestSignIn --> RestOkStatus
+    RestJson --> RestStatusLbl
+    RestJson --> QuerySum
+    RestJson --> RestHint
+    RestJson --> RestErrText
+    RestErrText --> RestStatusLbl
+    RestErrText --> RestErrMsg
+    RestErrText --> RestMask
+    RestJson --> Envelope
     InvokeDS --> Stderr1
     InvokeDS --> DStatus
     InvokeDS --> StderrW --> LogFn

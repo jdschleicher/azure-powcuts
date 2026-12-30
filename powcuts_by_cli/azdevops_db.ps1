@@ -161,6 +161,50 @@ function ConvertTo-AzDevOpsNativeArgList {
 }
 
 
+function Write-AzDevOpsQuerySummary {
+    # Private helper - the post-call summary line shared by both transports,
+    # e.g. `az boards query (0.8s, exit=0)` or `GET _apis/projects (0.3s,
+    # http=200)`, green on success and red on failure.
+    param(
+        [Parameter(Mandatory)] [string] $Headline,
+        [Parameter(Mandatory)] [timespan] $Elapsed,
+        [Parameter(Mandatory)] [string] $StatusLabel,
+        [Parameter(Mandatory)] [bool] $Succeeded
+    )
+
+    $elapsedText = '{0:N1}s' -f $Elapsed.TotalSeconds
+    $summary     = "$Headline ($elapsedText, $StatusLabel)"
+
+    $summaryColor = if ($Succeeded) {
+        'DarkGreen'
+    } else {
+        'Red'
+    }
+
+    Write-AzDevOpsQueryEcho -Message $summary -Color $summaryColor
+}
+
+
+function New-AzDevOpsResultEnvelope {
+    # Private helper - the canonical { Json, Error, ExitCode } envelope every
+    # data-plane wrapper returns. $Json is passed through untouched (string,
+    # string[] of az output lines, or $null).
+    param(
+        $Json,
+        [AllowEmptyString()] [string] $ErrorText,
+        [Parameter(Mandatory)] [int] $ExitCode
+    )
+
+    $envelope = [PSCustomObject]@{
+        Json     = $Json
+        Error    = $ErrorText
+        ExitCode = $ExitCode
+    }
+
+    return $envelope
+}
+
+
 function Invoke-AzDevOpsAzJson {
     # Generic wrapper around `az ... --output json` that captures stdout JSON
     # and stderr text separately. The canonical JSON+error path used by every
@@ -219,26 +263,16 @@ function Invoke-AzDevOpsAzJson {
     }
     $sw.Stop()
 
-    $elapsed = '{0:N1}s' -f $sw.Elapsed.TotalSeconds
-
-    $summary      = "$headline ($elapsed, exit=$exit)"
-    $summaryColor = if ($exit -eq 0) {
-        'DarkGreen'
-    } else {
-        'Red'
-    }
-
-    Write-AzDevOpsQueryEcho -Message $summary -Color $summaryColor
+    $succeeded = $exit -eq 0
+    Write-AzDevOpsQuerySummary -Headline $headline -Elapsed $sw.Elapsed -StatusLabel "exit=$exit" -Succeeded $succeeded
 
     if ($null -eq $stderr) {
         $stderr = ''
     }
 
-    return [PSCustomObject]@{
-        Json     = $json
-        Error    = $stderr
-        ExitCode = $exit
-    }
+    $envelope = New-AzDevOpsResultEnvelope -Json $json -ErrorText $stderr -ExitCode $exit
+
+    return $envelope
 }
 
 
@@ -253,17 +287,30 @@ function Invoke-AzDevOpsAzJson {
 #
 # Token rules: the Personal Access Token is read from the environment on each
 # call, held in a local for the length of that call, and never echoed, cached,
-# or written to disk. Every string that leaves this section (echo lines and
-# the Error field) passes through Hide-AzDevOpsRestSecret first.
+# or written to disk. It is sent only to an https organization URL. Every
+# string that leaves this section (echo lines and the Error field) passes
+# through Hide-AzDevOpsRestSecret first.
 # ---------------------------------------------------------------------------
 
-$script:AzDevOpsTransportEnvVar = 'AZ_DEVOPS_TRANSPORT'
-$script:AzDevOpsRestTokenEnvVar = 'AZURE_DEVOPS_EXT_PAT'   # the variable `az` itself honors
-$script:AzDevOpsTransportCli    = 'Cli'
-$script:AzDevOpsTransportRest   = 'Rest'
-$script:AzDevOpsRestApiVersion  = '7.1'
-$script:AzDevOpsRestSecretMask  = '***'
-$script:AzDevOpsRestFailureExit = 1
+$script:AzDevOpsTransportEnvVar      = 'AZ_DEVOPS_TRANSPORT'
+$script:AzDevOpsRestTokenEnvVar      = 'AZURE_DEVOPS_EXT_PAT'   # the variable `az` itself honors
+$script:AzDevOpsOrgEnvVar            = 'AZ_DEVOPS_ORG'
+$script:AzDevOpsProjectEnvVar        = 'AZ_PROJECT'
+$script:AzDevOpsTransportCli         = 'Cli'
+$script:AzDevOpsTransportRest        = 'Rest'
+$script:AzDevOpsRestApiVersion       = '7.1'
+$script:AzDevOpsRestRequiredScheme   = 'https'
+$script:AzDevOpsRestBasicScheme      = 'Basic'
+$script:AzDevOpsRestSecretMask       = '***'
+$script:AzDevOpsRestSuccessExit      = 0
+$script:AzDevOpsRestFailureExit      = 1
+$script:AzDevOpsRestStatusNoResponse = 0     # no HTTP response arrived (DNS, refused, timeout)
+$script:AzDevOpsRestStatusOkMin      = 200
+$script:AzDevOpsRestStatusOkMax      = 299
+$script:AzDevOpsRestStatusSignInPage = 203   # Azure DevOps answers a bad token with its HTML sign-in page
+$script:AzDevOpsRestTimeoutSeconds   = 60
+$script:AzDevOpsRestErrorTextLimit   = 300   # cap for a non-JSON error body (an HTML page) copied into Error
+$script:AzDevOpsRestApiVersionKey    = 'api-version'
 
 
 function Get-AzDevOpsTransport {
@@ -288,7 +335,11 @@ function Get-AzDevOpsRestToken {
         return ''
     }
 
-    $trimmed = $token.Trim()
+    # A value pasted with its quotes ('"abc"') would otherwise be sent as part
+    # of the credential and rejected.
+    $quoteChars = @('"', "'")
+    $trimmed    = $token.Trim().Trim($quoteChars)
+
     return $trimmed
 }
 
@@ -297,8 +348,8 @@ function Get-AzDevOpsRestScope {
     # Org URL and project name for REST calls. Reads the env vars the project
     # switcher hydrates, then falls back to the active project map entry - never
     # `az devops configure`, which REST mode cannot assume is installed.
-    $org     = "$env:AZ_DEVOPS_ORG"
-    $project = "$env:AZ_PROJECT"
+    $org     = "$([Environment]::GetEnvironmentVariable($script:AzDevOpsOrgEnvVar))"
+    $project = "$([Environment]::GetEnvironmentVariable($script:AzDevOpsProjectEnvVar))"
 
     $needsFallback = (-not $org) -or (-not $project)
     $config        = $null
@@ -318,14 +369,60 @@ function Get-AzDevOpsRestScope {
     }
 
     $result = [PSCustomObject]@{
-        Org     = $org.Trim().TrimEnd('/')
+        Org     = $org.Trim()
         Project = $project.Trim()
     }
+
     return $result
 }
 
 
-function New-AzDevOpsRestAuthHeader {
+function Test-AzDevOpsRestOrgUrl {
+    # True only for an absolute https URL with no embedded credentials. The
+    # token goes out in a Basic auth header, so a plain-http, scheme-less, or
+    # malformed organization URL must never be called - and a URL carrying
+    # user:password@ (the shape of a copied git remote) must never be echoed.
+    param([AllowEmptyString()] [string] $Org)
+
+    $parsed   = $null
+    $isParsed = [uri]::TryCreate($Org, [System.UriKind]::Absolute, [ref]$parsed)
+
+    if (-not $isParsed) {
+        return $false
+    }
+
+    $isHttps        = $parsed.Scheme -eq $script:AzDevOpsRestRequiredScheme
+    $hasCredentials = [bool]$parsed.UserInfo
+    $isUsable       = $isHttps -and (-not $hasCredentials)
+
+    return $isUsable
+}
+
+
+function Test-AzDevOpsRestPath {
+    # True when $Path is safe to append to <org>/<project>/. A '..' segment
+    # would climb out of that prefix into another org or project on the same
+    # host, and a '#' would silently drop the rest of the URL, api-version
+    # included. Callers must EscapeDataString any id or name they interpolate.
+    param([Parameter(Mandatory)] [string] $Path)
+
+    $parentSegment  = '..'
+    $fragmentMarker = '#'
+    $segmentPattern = '[/\\?&]'
+
+    if ($Path.Contains($fragmentMarker)) {
+        return $false
+    }
+
+    $segments   = $Path -split $segmentPattern
+    $isClimbing = $segments -contains $parentSegment
+    $isUsable   = -not $isClimbing
+
+    return $isUsable
+}
+
+
+function ConvertTo-AzDevOpsRestBasicCredential {
     # Azure DevOps accepts a Personal Access Token as HTTP Basic auth with an
     # empty user name: base64(":<token>").
     param([Parameter(Mandatory)] [string] $Token)
@@ -334,18 +431,29 @@ function New-AzDevOpsRestAuthHeader {
     $credentialBytes = [System.Text.Encoding]::ASCII.GetBytes("$emptyUserPrefix$Token")
     $encoded         = [Convert]::ToBase64String($credentialBytes)
 
+    return $encoded
+}
+
+
+function New-AzDevOpsRestAuthHeader {
+    param([Parameter(Mandatory)] [string] $Token)
+
+    $credential = ConvertTo-AzDevOpsRestBasicCredential -Token $Token
+
     $headers = @{
-        Authorization = "Basic $encoded"
+        Authorization = "$($script:AzDevOpsRestBasicScheme) $credential"
         Accept        = 'application/json'
     }
+
     return $headers
 }
 
 
 function Hide-AzDevOpsRestSecret {
-    # Masks the token, and its Basic-auth encoding, anywhere they appear in
-    # $Text. Applied to every echo line and error string as a last line of
-    # defense in case a server or exception message reflects the request.
+    # Masks the token - raw, URL-encoded, and in its Basic-auth encoding -
+    # anywhere it appears in $Text. Applied to every echo line and error string
+    # in case a server or exception message reflects the request. Best effort:
+    # it covers the forms this code produces, not every possible re-encoding.
     param(
         [AllowEmptyString()] [string] $Text,
         [AllowEmptyString()] [string] $Token
@@ -355,19 +463,26 @@ function Hide-AzDevOpsRestSecret {
         return $Text
     }
 
-    $headers = New-AzDevOpsRestAuthHeader -Token $Token
-    $encoded = $headers.Authorization -replace '^Basic ', ''
+    $secretForms = @(
+        $Token
+        [uri]::EscapeDataString($Token)
+        (ConvertTo-AzDevOpsRestBasicCredential -Token $Token)
+    )
 
-    $masked = $Text.Replace($Token, $script:AzDevOpsRestSecretMask)
-    $masked = $masked.Replace($encoded, $script:AzDevOpsRestSecretMask)
+    $masked = $Text
+    foreach ($secretForm in $secretForms) {
+        $masked = $masked.Replace($secretForm, $script:AzDevOpsRestSecretMask)
+    }
+
     return $masked
 }
 
 
 function Join-AzDevOpsRestUrl {
     # Builds <org>/<project>/<path>?api-version=<v>. $Path is relative
-    # ('_apis/wit/wiql') and may already carry a query string. An empty
-    # $Project yields an org-level URL (<org>/_apis/projects).
+    # ('_apis/wit/wiql') and may already carry a query string; one that
+    # already names an api-version is left as is. An empty $Project yields an
+    # org-level URL (<org>/_apis/projects).
     param(
         [Parameter(Mandatory)] [string] $Org,
         [AllowEmptyString()] [string] $Project,
@@ -392,32 +507,124 @@ function Join-AzDevOpsRestUrl {
         '?'
     }
 
-    $url = "$base${querySeparator}api-version=$ApiVersion"
+    $versionKey = $script:AzDevOpsRestApiVersionKey
+    if ($base -match "[?&]$versionKey=") {
+        return $base
+    }
+
+    $url = "$base${querySeparator}$versionKey=$ApiVersion"
+
     return $url
 }
 
 
-function Get-AzDevOpsRestStatusHint {
-    # One-line, user-facing explanation for the HTTP statuses a bad token
-    # produces. Returns '' for statuses that need no extra hint.
+function Get-AzDevOpsRestRefusalMessage {
+    # Returns the one-line hint for the first precondition that fails, or ''
+    # when the call may go ahead. Checked in order: transport on, token set,
+    # organization known and https, project known (unless org-scoped), path
+    # stays inside the org/project prefix.
+    param(
+        [Parameter(Mandatory)] [string] $Transport,
+        [AllowEmptyString()] [string] $Token,
+        [Parameter(Mandatory)] $Scope,
+        [Parameter(Mandatory)] [string] $Path,
+        [bool] $OrganizationScoped
+    )
+
+    $transportVariable = $script:AzDevOpsTransportEnvVar
+    $tokenVariable     = $script:AzDevOpsRestTokenEnvVar
+    $orgVariable       = $script:AzDevOpsOrgEnvVar
+    $projectVariable   = $script:AzDevOpsProjectEnvVar
+
+    if ($Transport -ne $script:AzDevOpsTransportRest) {
+        return "REST transport is off - set `$env:$transportVariable = 'rest' to use it."
+    }
+
+    if (-not $Token) {
+        return "No token - set `$env:$tokenVariable to an Azure DevOps Personal Access Token."
+    }
+
+    if (-not $Scope.Org) {
+        return "No organization - set `$env:$orgVariable (for example https://dev.azure.com/myorg) or run az-Use-AzDevOpsProject."
+    }
+
+    $isOrgUsable = Test-AzDevOpsRestOrgUrl -Org $Scope.Org
+    if (-not $isOrgUsable) {
+        return "The organization in `$env:$orgVariable must be a full https URL with no embedded credentials, like https://dev.azure.com/myorg - the token is only sent over https."
+    }
+
+    if (-not $OrganizationScoped -and -not $Scope.Project) {
+        return "No project - set `$env:$projectVariable or run az-Use-AzDevOpsProject."
+    }
+
+    $isPathUsable = Test-AzDevOpsRestPath -Path $Path
+    if (-not $isPathUsable) {
+        return "Refusing REST path '$Path' - it must not contain '..' segments or '#'."
+    }
+
+    return ''
+}
+
+
+function Test-AzDevOpsRestSuccessStatus {
     param([int] $StatusCode)
+
+    $isSuccess = ($StatusCode -ge $script:AzDevOpsRestStatusOkMin) -and ($StatusCode -le $script:AzDevOpsRestStatusOkMax)
+
+    return $isSuccess
+}
+
+
+function Test-AzDevOpsRestSignInPage {
+    # Azure DevOps answers a bad or expired token with its HTML sign-in page
+    # under a 2xx status (203, or 200 at the end of a redirect) instead of a
+    # 401. True when a 2xx response is that page and not API JSON.
+    param([Parameter(Mandatory)] $Outcome)
+
+    $isSuccessStatus = Test-AzDevOpsRestSuccessStatus -StatusCode $Outcome.StatusCode
+    if (-not $isSuccessStatus) {
+        return $false
+    }
+
+    if ($Outcome.StatusCode -eq $script:AzDevOpsRestStatusSignInPage) {
+        return $true
+    }
+
+    $jsonContentTypePattern = 'json'
+    $markupStartChar        = '<'
+
+    $hasNonJsonContentType = $Outcome.ContentType -and ($Outcome.ContentType -notmatch $jsonContentTypePattern)
+    $bodyLooksLikeMarkup   = "$($Outcome.Body)".TrimStart().StartsWith($markupStartChar)
+
+    $isSignInPage = [bool]($hasNonJsonContentType -or $bodyLooksLikeMarkup)
+
+    return $isSignInPage
+}
+
+
+function Get-AzDevOpsRestStatusHint {
+    # One-line, user-facing explanation for the responses a bad token
+    # produces. Returns '' when no extra hint applies.
+    param(
+        [int] $StatusCode,
+        [bool] $IsSignInPage
+    )
 
     $statusUnauthorized = 401
     $statusForbidden    = 403
-    $statusSignInPage   = 203   # Azure DevOps answers a bad token with its HTML sign-in page
     $tokenVariable      = $script:AzDevOpsRestTokenEnvVar
+
+    if ($IsSignInPage) {
+        return "Azure DevOps answered with its sign-in page - the token in `$env:$tokenVariable is invalid or expired."
+    }
 
     switch ($StatusCode) {
         $statusUnauthorized {
-            return "The token in `$env:$tokenVariable was rejected - it may be expired, revoked, or for a different organization."
-        }
-
-        $statusSignInPage {
-            return "Azure DevOps answered with its sign-in page - the token in `$env:$tokenVariable is invalid or expired."
+            return "The token in `$env:$tokenVariable was rejected - it may be expired, revoked, for a different organization, or missing a scope this call needs."
         }
 
         $statusForbidden {
-            return "The token in `$env:$tokenVariable lacks a scope this call needs (for example Work Items read & write)."
+            return "The token in `$env:$tokenVariable was accepted but its account is not permitted to do this (project permission, token scope, or an organization access policy)."
         }
 
         default {
@@ -434,55 +641,127 @@ function New-AzDevOpsRestFailure {
 
     Write-AzDevOpsQueryEcho -Message $Message -Color 'Yellow'
 
-    $failure = [PSCustomObject]@{
-        Json     = $null
-        Error    = $Message
-        ExitCode = $script:AzDevOpsRestFailureExit
-    }
+    $failure = New-AzDevOpsResultEnvelope -Json $null -ErrorText $Message -ExitCode $script:AzDevOpsRestFailureExit
+
     return $failure
 }
 
 
 function Get-AzDevOpsRestErrorMessage {
     # Azure DevOps error bodies are JSON with a top-level `message`. Returns
-    # that message when present, otherwise the raw text unchanged.
+    # that message when present; otherwise the raw text on one line, cut to
+    # AzDevOpsRestErrorTextLimit so an HTML error page cannot flood the
+    # terminal.
     param([AllowEmptyString()] [string] $Text)
 
     if (-not $Text) {
         return ''
     }
 
+    $parsed = $null
     try {
         $parsed = $Text | ConvertFrom-Json -ErrorAction Stop
     } catch {
-        return $Text
+        $parsed = $null
     }
 
     if ($parsed -and $parsed.PSObject.Properties['message'] -and $parsed.message) {
         $message = [string]$parsed.message
+
         return $message
     }
 
-    return $Text
+    $truncationMark = '...'
+    $limit          = $script:AzDevOpsRestErrorTextLimit
+    $singleLine     = ($Text -replace '\s+', ' ').Trim()
+
+    if ($singleLine.Length -gt $limit) {
+        $singleLine = $singleLine.Substring(0, $limit) + $truncationMark
+    }
+
+    return $singleLine
+}
+
+
+function Get-AzDevOpsRestStatusLabel {
+    # 'HTTP 404', or 'No response' when the request never got an answer.
+    param([int] $StatusCode)
+
+    if ($StatusCode -eq $script:AzDevOpsRestStatusNoResponse) {
+        return 'No response'
+    }
+
+    return "HTTP $StatusCode"
+}
+
+
+function Format-AzDevOpsRestErrorText {
+    # Assembles the Error field for a failed call: status, the token hint when
+    # one applies, and the server's own message - with the token masked.
+    param(
+        [int] $StatusCode,
+        [AllowEmptyString()] [string] $StatusHint,
+        [AllowEmptyString()] [string] $ServerText,
+        [AllowEmptyString()] [string] $Token
+    )
+
+    $partSeparator = ' - '
+
+    $statusPart = Get-AzDevOpsRestStatusLabel -StatusCode $StatusCode
+
+    $errorParts = New-Object System.Collections.Generic.List[string]
+    $errorParts.Add($statusPart)
+
+    if ($StatusHint) {
+        $errorParts.Add($StatusHint)
+    }
+
+    $serverMessage = Get-AzDevOpsRestErrorMessage -Text $ServerText
+    if ($serverMessage) {
+        $errorParts.Add($serverMessage)
+    }
+
+    $joinedError = $errorParts -join $partSeparator
+    $errorText   = Hide-AzDevOpsRestSecret -Text $joinedError -Token $Token
+
+    return $errorText
 }
 
 
 function Send-AzDevOpsRestRequest {
-    # Sends one request and flattens the outcome to { StatusCode; Body;
-    # ErrorText } without throwing. A non-2xx response surfaces as an exception
-    # carrying the response (on both PowerShell 7 and Windows PowerShell 5.1),
-    # so the status is read back off it; StatusCode stays 0 when no response
-    # arrived at all (DNS failure, refused connection, timeout).
+    # Sends one request and flattens the outcome to { StatusCode; ContentType;
+    # Body; ErrorText } without throwing. StatusCode stays at the no-response
+    # value when nothing came back at all.
+    #
+    # Token hygiene: a failed Invoke-WebRequest leaves an ErrorRecord in the
+    # global $Error whose request still carries the Authorization header, so
+    # `Get-Error` or a transcript would expose the token. PowerShell 7 avoids
+    # the record entirely with -SkipHttpErrorCheck; for Windows PowerShell 5.1
+    # and for network failures the record is removed in the catch.
     param([Parameter(Mandatory)] [hashtable] $RequestParams)
 
-    $statusCode = 0
-    $body       = ''
-    $errorText  = ''
+    $contentTypeHeader         = 'Content-Type'
+    $skipHttpErrorCheckMinimum = 7
+
+    $statusCode  = $script:AzDevOpsRestStatusNoResponse
+    $contentType = ''
+    $body        = ''
+    $errorText   = ''
+
+    $webParams = @{} + $RequestParams
+    $webParams['TimeoutSec']      = $script:AzDevOpsRestTimeoutSeconds
+    $webParams['UseBasicParsing'] = $true
+    $webParams['ErrorAction']     = 'Stop'
+
+    if ($PSVersionTable.PSVersion.Major -ge $skipHttpErrorCheckMinimum) {
+        $webParams['SkipHttpErrorCheck'] = $true
+    }
 
     try {
-        $response   = Invoke-WebRequest @RequestParams -UseBasicParsing -ErrorAction Stop
-        $statusCode = [int]$response.StatusCode
-        $body       = [string]$response.Content
+        $response    = Invoke-WebRequest @webParams
+        $statusCode  = [int]$response.StatusCode
+        $body        = [string]$response.Content
+        $contentType = "$($response.Headers[$contentTypeHeader])"
     } catch {
         $failedResponse = $null
         if ($_.Exception.PSObject.Properties['Response']) {
@@ -498,13 +777,28 @@ function Send-AzDevOpsRestRequest {
         } else {
             [string]$_.Exception.Message
         }
+
+        $newestErrorIndex = 0
+        $hasRecorded      = $global:Error.Count -gt 0
+        if ($hasRecorded -and [object]::ReferenceEquals($global:Error[$newestErrorIndex].Exception, $_.Exception)) {
+            $global:Error.RemoveAt($newestErrorIndex)
+        }
+    }
+
+    $isSuccessStatus = Test-AzDevOpsRestSuccessStatus -StatusCode $statusCode
+    $isHttpFailure   = ($statusCode -ne $script:AzDevOpsRestStatusNoResponse) -and (-not $isSuccessStatus)
+
+    if ($isHttpFailure -and (-not $errorText)) {
+        $errorText = $body
     }
 
     $outcome = [PSCustomObject]@{
-        StatusCode = $statusCode
-        Body       = $body
-        ErrorText  = $errorText
+        StatusCode  = $statusCode
+        ContentType = $contentType
+        Body        = $body
+        ErrorText   = $errorText
     }
+
     return $outcome
 }
 
@@ -513,37 +807,35 @@ function Invoke-AzDevOpsRestJson {
     # REST twin of Invoke-AzDevOpsAzJson. Sends $Method to
     # <org>/<project>/<Path> with the Personal Access Token and returns the
     # canonical { Json, Error, ExitCode } envelope: Json is the raw response
-    # body, ExitCode is 0 for a 2xx response and non-zero otherwise.
+    # body, ExitCode is 0 for a 2xx JSON response and non-zero otherwise.
     #
-    # Refuses - with a one-line hint, no request, and no exception - when the
-    # transport is not 'Rest', the token is unset, or no organization is known.
+    # Refuses - with a one-line hint, no request, and no exception - when a
+    # precondition fails (see Get-AzDevOpsRestRefusalMessage).
     #
     # -OrganizationScoped drops the project segment for org-level resources
     # (e.g. '_apis/projects'). Writes pass -ContentType
-    # 'application/json-patch+json' with a JSON Patch -Body.
+    # 'application/json-patch+json' with a JSON Patch -Body. -ApiVersion
+    # overrides the pinned version for preview-only endpoints.
+    #
+    # -Path is appended as given: EscapeDataString any id or name interpolated
+    # into it. A path with a '..' segment or a '#' is refused.
     param(
         [Parameter(Mandatory)] [ValidateSet('GET', 'POST', 'PATCH', 'PUT', 'DELETE')] [string] $Method,
         [Parameter(Mandatory)] [string] $Path,
         [string] $Body,
         [string] $ContentType = 'application/json',
+        [string] $ApiVersion = $script:AzDevOpsRestApiVersion,
         [switch] $OrganizationScoped
     )
 
     $transport = Get-AzDevOpsTransport
-    if ($transport -ne $script:AzDevOpsTransportRest) {
-        $failure = New-AzDevOpsRestFailure -Message "REST transport is off - set `$env:$($script:AzDevOpsTransportEnvVar) = 'rest' to use it."
-        return $failure
-    }
+    $token     = Get-AzDevOpsRestToken
+    $scope     = Get-AzDevOpsRestScope
 
-    $token = Get-AzDevOpsRestToken
-    if (-not $token) {
-        $failure = New-AzDevOpsRestFailure -Message "No token - set `$env:$($script:AzDevOpsRestTokenEnvVar) to an Azure DevOps Personal Access Token."
-        return $failure
-    }
+    $refusal = Get-AzDevOpsRestRefusalMessage -Transport $transport -Token $token -Scope $scope -Path $Path -OrganizationScoped $OrganizationScoped.IsPresent
+    if ($refusal) {
+        $failure = New-AzDevOpsRestFailure -Message $refusal
 
-    $scope = Get-AzDevOpsRestScope
-    if (-not $scope.Org) {
-        $failure = New-AzDevOpsRestFailure -Message "No organization - set `$env:AZ_DEVOPS_ORG (for example https://dev.azure.com/myorg) or run az-Use-AzDevOpsProject."
         return $failure
     }
 
@@ -553,12 +845,7 @@ function Invoke-AzDevOpsRestJson {
         $scope.Project
     }
 
-    if (-not $OrganizationScoped -and -not $project) {
-        $failure = New-AzDevOpsRestFailure -Message "No project - set `$env:AZ_PROJECT or run az-Use-AzDevOpsProject."
-        return $failure
-    }
-
-    $url      = Join-AzDevOpsRestUrl -Org $scope.Org -Project $project -Path $Path -ApiVersion $script:AzDevOpsRestApiVersion
+    $url      = Join-AzDevOpsRestUrl -Org $scope.Org -Project $project -Path $Path -ApiVersion $ApiVersion
     $headline = "$Method $($Path.Split('?')[0])"
 
     $commandDisplay = Hide-AzDevOpsRestSecret -Text "$Method $url" -Token $token
@@ -570,8 +857,11 @@ function Invoke-AzDevOpsRestJson {
         Headers = New-AzDevOpsRestAuthHeader -Token $token
     }
 
+    # Sent as UTF-8 bytes: given a string, Windows PowerShell 5.1 and
+    # PowerShell 7.0-7.3 encode the body as ISO-8859-1 and corrupt non-ASCII
+    # titles and comments.
     if ($Body) {
-        $requestParams['Body']        = $Body
+        $requestParams['Body']        = [System.Text.Encoding]::UTF8.GetBytes($Body)
         $requestParams['ContentType'] = $ContentType
     }
 
@@ -589,57 +879,28 @@ function Invoke-AzDevOpsRestJson {
     $sw.Stop()
 
     $statusCode      = $outcome.StatusCode
-    $statusOkMin     = 200
-    $statusOkMax     = 299
-    $statusHint      = Get-AzDevOpsRestStatusHint -StatusCode $statusCode
-    $isSuccessStatus = ($statusCode -ge $statusOkMin) -and ($statusCode -le $statusOkMax)
-    $succeeded       = $isSuccessStatus -and (-not $statusHint)
+    $isSuccessStatus = Test-AzDevOpsRestSuccessStatus -StatusCode $statusCode
+    $isSignInPage    = Test-AzDevOpsRestSignInPage -Outcome $outcome
+    $succeeded       = $isSuccessStatus -and (-not $isSignInPage)
 
-    $exit = if ($succeeded) {
-        0
-    } else {
-        $script:AzDevOpsRestFailureExit
-    }
-
-    $elapsed      = '{0:N1}s' -f $sw.Elapsed.TotalSeconds
-    $summary      = "$headline ($elapsed, http=$statusCode)"
-    $summaryColor = if ($succeeded) {
-        'DarkGreen'
-    } else {
-        'Red'
-    }
-
-    Write-AzDevOpsQueryEcho -Message $summary -Color $summaryColor
-
-    $json      = $null
-    $errorText = ''
+    $statusLabel = Get-AzDevOpsRestStatusLabel -StatusCode $statusCode
+    Write-AzDevOpsQuerySummary -Headline $headline -Elapsed $sw.Elapsed -StatusLabel $statusLabel -Succeeded $succeeded
 
     if ($succeeded) {
-        $json = $outcome.Body
-    } else {
-        $serverMessage = Get-AzDevOpsRestErrorMessage -Text $outcome.ErrorText
+        $envelope = New-AzDevOpsResultEnvelope -Json $outcome.Body -ErrorText '' -ExitCode $script:AzDevOpsRestSuccessExit
 
-        $errorParts = New-Object System.Collections.Generic.List[string]
-        $errorParts.Add("HTTP $statusCode")
-
-        if ($statusHint) {
-            $errorParts.Add($statusHint)
-            Write-AzDevOpsQueryEcho -Message $statusHint -Color 'Yellow'
-        }
-
-        if ($serverMessage) {
-            $errorParts.Add($serverMessage)
-        }
-
-        $joinedError = $errorParts -join ' - '
-        $errorText   = Hide-AzDevOpsRestSecret -Text $joinedError -Token $token
+        return $envelope
     }
 
-    return [PSCustomObject]@{
-        Json     = $json
-        Error    = $errorText
-        ExitCode = $exit
+    $statusHint = Get-AzDevOpsRestStatusHint -StatusCode $statusCode -IsSignInPage $isSignInPage
+    if ($statusHint) {
+        Write-AzDevOpsQueryEcho -Message $statusHint -Color 'Yellow'
     }
+
+    $errorText = Format-AzDevOpsRestErrorText -StatusCode $statusCode -StatusHint $statusHint -ServerText $outcome.ErrorText -Token $token
+    $envelope  = New-AzDevOpsResultEnvelope -Json $null -ErrorText $errorText -ExitCode $script:AzDevOpsRestFailureExit
+
+    return $envelope
 }
 
 

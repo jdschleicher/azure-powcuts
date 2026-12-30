@@ -39,6 +39,40 @@ Describe 'Azure DevOps REST transport' {
             $exception = [Microsoft.PowerShell.Commands.HttpResponseException]::new($Message, $response)
             return $exception
         }
+
+        function New-TestResponse {
+            param(
+                [int] $StatusCode = 200,
+                [string] $Content = '{"count":1,"value":[{"id":42}]}',
+                [string] $ContentType = 'application/json; charset=utf-8'
+            )
+
+            $response = [PSCustomObject]@{
+                StatusCode = $StatusCode
+                Content    = $Content
+                Headers    = @{ 'Content-Type' = $ContentType }
+            }
+            return $response
+        }
+
+        function Get-TestHostText {
+            $text = $script:HostLines -join "`n"
+            return $text
+        }
+
+        function Get-TestCacheSnapshot {
+            $cacheDirs = @(
+                (Join-Path $HOME '.bashcuts-az-devops-app')
+                (Join-Path $HOME '.bashcuts-az-resources-app')
+            )
+
+            $snapshot = $cacheDirs |
+                Where-Object { Test-Path -LiteralPath $_ } |
+                ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } |
+                ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" }
+
+            return @($snapshot)
+        }
     }
 
     AfterAll {
@@ -61,10 +95,7 @@ Describe 'Azure DevOps REST transport' {
         }
 
         Mock Invoke-WebRequest {
-            [PSCustomObject]@{
-                StatusCode = 200
-                Content    = '{"count":1,"value":[{"id":42}]}'
-            }
+            New-TestResponse
         }
     }
 
@@ -90,6 +121,24 @@ Describe 'Azure DevOps REST transport' {
             $env:AZ_DEVOPS_TRANSPORT = 'graphql'
 
             Get-AzDevOpsTransport | Should -Be 'Cli'
+        }
+    }
+
+    Context 'helpers shared with the az transport' {
+
+        It 'prints the summary line with the status label' {
+            Write-AzDevOpsQuerySummary -Headline 'az boards query' -Elapsed ([timespan]::FromSeconds(1.25)) -StatusLabel 'exit=0' -Succeeded $true
+
+            (Get-TestHostText) | Should -Match 'az boards query \(1\.[23]s, exit=0\)'
+        }
+
+        It 'keeps az output lines intact in the envelope' {
+            $lines = @('[', '{"id":1}', ']')
+
+            $envelope = New-AzDevOpsResultEnvelope -Json $lines -ErrorText '' -ExitCode 0
+
+            $envelope.PSObject.Properties.Name | Should -Be @('Json', 'Error', 'ExitCode')
+            ($envelope.Json | ConvertFrom-Json).id | Should -Be 1
         }
     }
 
@@ -125,7 +174,7 @@ Describe 'Azure DevOps REST transport' {
 
             $result.ExitCode | Should -Not -Be 0
             $result.Error | Should -Match 'AZURE_DEVOPS_EXT_PAT'
-            ($script:HostLines -join "`n") | Should -Match 'AZURE_DEVOPS_EXT_PAT'
+            (Get-TestHostText) | Should -Match 'AZURE_DEVOPS_EXT_PAT'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
@@ -136,6 +185,34 @@ Describe 'Azure DevOps REST transport' {
 
             $result.ExitCode | Should -Not -Be 0
             $result.Error | Should -Match 'AZ_DEVOPS_ORG'
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'refuses to send the token to the organization "<Org>"' -ForEach @(
+            @{ Org = 'http://dev.azure.com/contoso' }
+            @{ Org = 'dev.azure.com/contoso' }
+            @{ Org = 'contoso' }
+            @{ Org = 'file:///tmp/contoso' }
+            @{ Org = 'https://someone:other-secret@dev.azure.com/contoso' }
+        ) {
+            $env:AZ_DEVOPS_ORG = $Org
+
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/1'
+
+            $result.ExitCode | Should -Not -Be 0
+            $result.Error | Should -Match 'https'
+            (Get-TestHostText) | Should -Not -Match 'other-secret'
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'refuses the path "<Path>"' -ForEach @(
+            @{ Path = '../../otherorg/otherproj/_apis/wit/workitems/1' }
+            @{ Path = '_apis/wit/../../../otherorg/_apis/projects' }
+            @{ Path = '_apis/wit/workitems/1#fragment' }
+        ) {
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path $Path
+
+            $result.ExitCode | Should -Not -Be 0
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
@@ -176,6 +253,32 @@ Describe 'Azure DevOps REST transport' {
             }
         }
 
+        It 'leaves a path that already names an api-version alone' {
+            $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/x?api-version=7.1-preview.3'
+
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                "$Uri".EndsWith('_apis/wit/x?api-version=7.1-preview.3')
+            }
+        }
+
+        It 'uses -ApiVersion when given' {
+            $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/x' -ApiVersion '7.2-preview.1'
+
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                "$Uri".EndsWith('_apis/wit/x?api-version=7.2-preview.1')
+            }
+        }
+
+        It 'sets a request timeout and strips quotes pasted around the token' {
+            $env:AZURE_DEVOPS_EXT_PAT = "'$($script:TestToken)'"
+
+            $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
+
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                $TimeoutSec -gt 0 -and $Headers.Authorization -eq "Basic $($script:TestTokenBase64)"
+            }
+        }
+
         It 'drops the project segment with -OrganizationScoped' {
             $env:AZ_PROJECT = $null
 
@@ -195,31 +298,35 @@ Describe 'Azure DevOps REST transport' {
             }
         }
 
-        It 'passes the body and content type for a write' {
-            $patch = '[{"op":"add","path":"/fields/System.Title","value":"x"}]'
+        It 'sends the body as UTF-8 bytes with the content type for a write' {
+            $nonAsciiTitle = "Caf$([char]0x00E9) $([char]0x65E5)$([char]0x672C)"
+            $patch         = '[{"op":"add","path":"/fields/System.Title","value":"' + $nonAsciiTitle + '"}]'
 
             $null = Invoke-AzDevOpsRestJson -Method PATCH -Path '_apis/wit/workitems/42' -Body $patch -ContentType 'application/json-patch+json'
 
             Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
-                $Method -eq 'PATCH' -and $Body -eq $patch -and $ContentType -eq 'application/json-patch+json'
+                $Method -eq 'PATCH' -and
+                $Body -is [byte[]] -and
+                [System.Text.Encoding]::UTF8.GetString($Body) -eq $patch -and
+                $ContentType -eq 'application/json-patch+json'
             }
         }
 
         It 'echoes the method and URL' {
             $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
 
-            ($script:HostLines -join "`n") | Should -Match 'GET https://dev\.azure\.com/contoso/Project%20ABC/_apis/wit/workitems/42'
+            (Get-TestHostText) | Should -Match 'GET https://dev\.azure\.com/contoso/Project%20ABC/_apis/wit/workitems/42'
         }
     }
 
     Context 'failed calls' {
 
         It 'adds a token hint for HTTP <Code>' -ForEach @(
-            @{ Code = 401; Status = [System.Net.HttpStatusCode]::Unauthorized; Expect = 'rejected' }
-            @{ Code = 403; Status = [System.Net.HttpStatusCode]::Forbidden; Expect = 'scope' }
+            @{ Code = 401; Expect = 'rejected' }
+            @{ Code = 403; Expect = 'not permitted' }
         ) {
             Mock Invoke-WebRequest {
-                throw (New-TestHttpFailure -Status $Status)
+                New-TestResponse -StatusCode $Code -Content '{"message":"TF400813: not authorized."}'
             }
 
             $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
@@ -229,15 +336,29 @@ Describe 'Azure DevOps REST transport' {
             $result.Error | Should -Match "HTTP $Code"
             $result.Error | Should -Match $Expect
             $result.Error | Should -Match 'AZURE_DEVOPS_EXT_PAT'
-            ($script:HostLines -join "`n") | Should -Match $Expect
+            $result.Error | Should -Match 'TF400813'
+            (Get-TestHostText) | Should -Match $Expect
         }
 
-        It 'treats the HTTP 203 sign-in page as a token failure' {
+        It 'reads the status off a thrown HTTP error (Windows PowerShell 5.1 path)' {
             Mock Invoke-WebRequest {
-                [PSCustomObject]@{
-                    StatusCode = 203
-                    Content    = '<html>Sign In</html>'
-                }
+                throw (New-TestHttpFailure -Status ([System.Net.HttpStatusCode]::Unauthorized))
+            }
+
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
+
+            $result.ExitCode | Should -Not -Be 0
+            $result.Error | Should -Match 'HTTP 401'
+            $result.Error | Should -Match 'rejected'
+        }
+
+        It 'treats a sign-in page (<Name>) as a token failure' -ForEach @(
+            @{ Name = 'HTTP 203'; Code = 203; Type = 'text/html; charset=utf-8'; Content = '<html>Sign In</html>' }
+            @{ Name = 'HTTP 200 html'; Code = 200; Type = 'text/html; charset=utf-8'; Content = '<html>Sign In</html>' }
+            @{ Name = 'HTTP 200 markup, no content type'; Code = 200; Type = ''; Content = '  <!DOCTYPE html><html></html>' }
+        ) {
+            Mock Invoke-WebRequest {
+                New-TestResponse -StatusCode $Code -Content $Content -ContentType $Type
             }
 
             $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
@@ -247,12 +368,19 @@ Describe 'Azure DevOps REST transport' {
             $result.Error | Should -Match 'sign-in page'
         }
 
+        It 'accepts an empty 204 response' {
+            Mock Invoke-WebRequest {
+                New-TestResponse -StatusCode 204 -Content '' -ContentType ''
+            }
+
+            $result = Invoke-AzDevOpsRestJson -Method DELETE -Path '_apis/wit/workitems/42'
+
+            $result.ExitCode | Should -Be 0
+        }
+
         It 'surfaces the server message from a JSON error body' {
             Mock Invoke-WebRequest {
-                $failure = New-TestHttpFailure -Status ([System.Net.HttpStatusCode]::BadRequest)
-                $record  = [System.Management.Automation.ErrorRecord]::new($failure, 'WebCmdletWebResponseException', 'InvalidOperation', $null)
-                $record.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"message":"TF51005: The query references a field that does not exist."}')
-                throw $record
+                New-TestResponse -StatusCode 400 -Content '{"message":"TF51005: The query references a field that does not exist."}'
             }
 
             $result = Invoke-AzDevOpsRestJson -Method POST -Path '_apis/wit/wiql' -Body '{"query":"x"}'
@@ -262,7 +390,21 @@ Describe 'Azure DevOps REST transport' {
             $result.Error | Should -Match 'TF51005'
         }
 
-        It 'reports a network failure without throwing' {
+        It 'cuts a long non-JSON error body down to one short line' {
+            Mock Invoke-WebRequest {
+                $page = '<html>' + ("<p>not found</p>`n" * 400) + '</html>'
+                New-TestResponse -StatusCode 404 -Content $page -ContentType 'text/html'
+            }
+
+            $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
+
+            $result.ExitCode | Should -Not -Be 0
+            $result.Error | Should -Match 'HTTP 404'
+            $result.Error.Length | Should -BeLessThan 400
+            $result.Error | Should -Not -Match "`n"
+        }
+
+        It 'reports a network failure as "No response" without throwing' {
             Mock Invoke-WebRequest {
                 throw [System.Net.Http.HttpRequestException]::new('No such host is known.')
             }
@@ -270,7 +412,9 @@ Describe 'Azure DevOps REST transport' {
             $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
 
             $result.ExitCode | Should -Not -Be 0
+            $result.Error | Should -Match 'No response'
             $result.Error | Should -Match 'No such host'
+            (Get-TestHostText) | Should -Match 'No response'
         }
     }
 
@@ -279,7 +423,7 @@ Describe 'Azure DevOps REST transport' {
         It 'keeps the token out of the echo and the envelope on success' {
             $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
 
-            $visible = ($script:HostLines -join "`n") + "`n" + ($result | ConvertTo-Json -Depth 5)
+            $visible = (Get-TestHostText) + "`n" + ($result | ConvertTo-Json -Depth 5)
 
             $visible | Should -Not -Match ([regex]::Escape($script:TestToken))
             $visible | Should -Not -Match ([regex]::Escape($script:TestTokenBase64))
@@ -292,32 +436,43 @@ Describe 'Azure DevOps REST transport' {
 
             $result = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
 
-            $visible = ($script:HostLines -join "`n") + "`n" + $result.Error
+            $visible = (Get-TestHostText) + "`n" + $result.Error
 
             $visible | Should -Not -Match ([regex]::Escape($script:TestToken))
             $visible | Should -Not -Match ([regex]::Escape($script:TestTokenBase64))
             $result.Error | Should -Match '\*\*\*'
         }
 
-        It 'writes nothing to the cache folders' {
-            $cacheDirs = @(
-                (Join-Path $HOME '.bashcuts-az-devops-app')
-                (Join-Path $HOME '.bashcuts-az-resources-app')
-            )
+        It 'asks PowerShell 7 not to record HTTP errors' -Skip:($PSVersionTable.PSVersion.Major -lt 7) {
+            $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
 
-            $snapshotBefore = $cacheDirs |
-                Where-Object { Test-Path -LiteralPath $_ } |
-                ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } |
-                ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" }
+            Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter {
+                $SkipHttpErrorCheck -eq $true
+            }
+        }
+
+        It 'leaves no error record behind when the request throws' {
+            Mock Invoke-WebRequest {
+                throw [System.Net.Http.HttpRequestException]::new("failed with Basic $($script:TestTokenBase64)")
+            }
+
+            $global:Error.Clear()
 
             $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
 
-            $snapshotAfter = $cacheDirs |
-                Where-Object { Test-Path -LiteralPath $_ } |
-                ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } |
-                ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$($_.Length)" }
+            $recorded = $global:Error | Out-String
+            $recorded | Should -Not -Match ([regex]::Escape($script:TestTokenBase64))
+            $recorded | Should -Not -Match ([regex]::Escape($script:TestToken))
+        }
 
-            @($snapshotAfter) | Should -Be @($snapshotBefore)
+        It 'writes nothing to the cache folders' {
+            $snapshotBefore = Get-TestCacheSnapshot
+
+            $null = Invoke-AzDevOpsRestJson -Method GET -Path '_apis/wit/workitems/42'
+
+            $snapshotAfter = Get-TestCacheSnapshot
+
+            $snapshotAfter | Should -Be $snapshotBefore
         }
     }
 }
