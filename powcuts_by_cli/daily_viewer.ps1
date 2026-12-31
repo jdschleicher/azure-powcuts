@@ -88,6 +88,12 @@ $script:AzDevOpsDailyViewerDraftTypes = @('Epic', 'Feature', 'User Story', 'Task
 $script:AzDevOpsDailyViewerUnplannedDefaultMinutes = 5      # firefight minutes the panel pre-fills
 $script:AzDevOpsDailyViewerUnplannedMaxMinutes     = 1440   # sanity cap on client-reported minutes (one day)
 $script:AzDevOpsDailyViewerUnplannedMaxItems       = 200    # cap on captured items per firefight
+
+# Shown by every write endpoint when Test-AzDevOpsCreateGate says no. The
+# reason itself (no az CLI, no REST token, no email) is on the server console.
+# The backticks keep each `$env: literal: the page gets the variable names,
+# never a value.
+$script:AzDevOpsDailyViewerGateMessage = "Not connected to Azure DevOps (run az login, or set `$env:$($script:AzDevOpsRestTokenEnvVar) when using the REST transport), or `$env:AZ_USER_EMAIL is unset. See the server console."
 $script:AzDevOpsDailyViewerUnplannedMaxTitle       = 255    # server-side clamp on the firefight title (mirrors the client maxlength)
 
 
@@ -1481,11 +1487,6 @@ function New-AzDevOpsDailyViewerFeatureWithStories {
     }
     return $batch
 }
-
-
-# Shown by every write endpoint when Test-AzDevOpsCreateGate says no. The
-# reason itself (no az CLI, no REST token, no email) is on the server console.
-$script:AzDevOpsDailyViewerGateMessage = 'Not connected to Azure DevOps (az login, or the REST token in REST mode), or $env:AZ_USER_EMAIL is unset. See the server console.'
 
 
 function New-AzDevOpsDailyViewerCreateError {

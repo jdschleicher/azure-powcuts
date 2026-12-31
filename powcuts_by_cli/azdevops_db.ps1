@@ -381,6 +381,24 @@ $script:AzDevOpsRestPatchAddOperation   = 'add'
 $script:AzDevOpsRestFieldPathPrefix     = '/fields/'
 $script:AzDevOpsRestRelationAppendPath  = '/relations/-'   # JSON Patch: append to the relations array
 
+# The friendly relation names `az boards work-item relation add` takes, mapped
+# to the link type reference names the REST API wants. az resolves a name
+# against the org's live link types; this table covers the stock ones, and a
+# reference name passes through for anything else (custom link types).
+$script:AzDevOpsRestRelationRefNames = [ordered]@{
+    'parent'       = 'System.LinkTypes.Hierarchy-Reverse'
+    'child'        = 'System.LinkTypes.Hierarchy-Forward'
+    'related'      = 'System.LinkTypes.Related'
+    'successor'    = 'System.LinkTypes.Dependency-Forward'
+    'predecessor'  = 'System.LinkTypes.Dependency-Reverse'
+    'duplicate'    = 'System.LinkTypes.Duplicate-Forward'
+    'duplicate of' = 'System.LinkTypes.Duplicate-Reverse'
+    'tested by'    = 'Microsoft.VSTS.Common.TestedBy-Forward'
+    'tests'        = 'Microsoft.VSTS.Common.TestedBy-Reverse'
+    'affects'      = 'Microsoft.VSTS.Common.Affects-Forward'
+    'affected by'  = 'Microsoft.VSTS.Common.Affects-Reverse'
+}
+
 
 function Get-AzDevOpsTransport {
     # The only place the transport setting is read. Returns 'Rest' when
@@ -521,7 +539,18 @@ function Test-AzDevOpsRestOrgUrl {
     # token goes out in a Basic auth header, so a plain-http, scheme-less, or
     # malformed organization URL must never be called - and a URL carrying
     # user:password@ (the shape of a copied git remote) must never be echoed.
+    # A '?', a '#', or a '.' / '..' segment is refused too: each would send the
+    # request somewhere other than the organization the echo line shows.
     param([AllowEmptyString()] [string] $Org)
+
+    if (-not (Test-AzDevOpsRestPath -Path $Org)) {
+        return $false
+    }
+
+    $queryMarker = '?'
+    if ($Org.Contains($queryMarker)) {
+        return $false
+    }
 
     $parsed   = $null
     $isParsed = [uri]::TryCreate($Org, [System.UriKind]::Absolute, [ref]$parsed)
@@ -1536,9 +1565,11 @@ function Assert-AzDevOpsFieldTokens {
 #
 # The write wrappers below ask Test-AzDevOpsRestTransport and, in REST mode,
 # send a JSON Patch document (an array of { op, path, value }) through
-# Invoke-AzDevOpsRestJson. Every write answers with the full work item, the
-# same JSON `az boards work-item create / update / relation add` prints, so
-# the envelope passes through untouched.
+# Invoke-AzDevOpsRestJson. Every write answers with the full work item, which
+# is what `az boards work-item create / update` print, so the envelope passes
+# through untouched. `relation add` returns the work item too, but its `rel`
+# values are reference names where az prints friendly ones. The echo line
+# shows the method and URL only, never the patch body.
 # ---------------------------------------------------------------------------
 
 function New-AzDevOpsRestFieldOperation {
@@ -1663,21 +1694,10 @@ function Get-AzDevOpsRestRelationRefName {
     param([Parameter(Mandatory)] [string] $RelationType)
 
     $refNameMarker = '.'
+    $friendlyName  = $RelationType.Trim()
 
-    $knownRelations = @{
-        'parent'       = 'System.LinkTypes.Hierarchy-Reverse'
-        'child'        = 'System.LinkTypes.Hierarchy-Forward'
-        'related'      = 'System.LinkTypes.Related'
-        'successor'    = 'System.LinkTypes.Dependency-Forward'
-        'predecessor'  = 'System.LinkTypes.Dependency-Reverse'
-        'duplicate'    = 'System.LinkTypes.Duplicate-Forward'
-        'duplicate of' = 'System.LinkTypes.Duplicate-Reverse'
-    }
-
-    $friendlyName = $RelationType.Trim()
-
-    if ($knownRelations.ContainsKey($friendlyName)) {
-        $known = $knownRelations[$friendlyName]
+    if ($script:AzDevOpsRestRelationRefNames.Contains($friendlyName)) {
+        $known = $script:AzDevOpsRestRelationRefNames[$friendlyName]
         return $known
     }
 
@@ -1700,7 +1720,8 @@ function Add-AzDevOpsWorkItemRelationRest {
 
     $relationRefName = Get-AzDevOpsRestRelationRefName -RelationType $RelationType
     if (-not $relationRefName) {
-        $failure = New-AzDevOpsRestFailure -Message "Unknown relation type '$RelationType' - use parent, child, related, successor, predecessor, duplicate, or a link type reference name."
+        $knownNames = $script:AzDevOpsRestRelationRefNames.Keys -join ', '
+        $failure    = New-AzDevOpsRestFailure -Message "Unknown relation type '$RelationType' - use one of: $knownNames; or a link type reference name such as System.LinkTypes.Related."
         return $failure
     }
 
@@ -1838,7 +1859,8 @@ function Add-AzDevOpsDiscussionComment {
     # canonical { Json, Error, ExitCode } envelope; the parsed JSON is the
     # updated work-item shape (same as `az boards work-item update`). The
     # always-on echo from Invoke-AzDevOpsAzJson surfaces the assembled az
-    # command so the user can see exactly what was posted.
+    # command so the user can see exactly what was posted; in REST mode the
+    # echo is the method and URL only.
     param(
         [Parameter(Mandatory)] [int]    $Id,
         [Parameter(Mandatory)] [string] $Body
@@ -1914,7 +1936,7 @@ function Get-AzDevOpsWorkItem {
             $expandAllQuery
         }
 
-        $restPath   = "_apis/wit/workitems/$Id`?$restQuery"
+        $restPath   = "$($script:AzDevOpsRestWorkItemsPath)/$Id`?$restQuery"
         $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped -RequiredScope $script:AzDevOpsRestScopeWorkItems
         return $restResult
     }

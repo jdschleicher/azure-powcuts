@@ -194,6 +194,10 @@ Describe 'Azure DevOps REST transport' {
             @{ Org = 'contoso' }
             @{ Org = 'file:///tmp/contoso' }
             @{ Org = 'https://someone:other-secret@dev.azure.com/contoso' }
+            @{ Org = 'https://dev.azure.com/contoso/../other' }
+            @{ Org = 'https://dev.azure.com/contoso/./x' }
+            @{ Org = 'https://dev.azure.com/contoso#' }
+            @{ Org = 'https://dev.azure.com/contoso?x=1' }
         ) {
             $env:AZ_DEVOPS_ORG = $Org
 

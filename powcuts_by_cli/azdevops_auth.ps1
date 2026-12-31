@@ -115,7 +115,13 @@ function Get-AzDevOpsAuthFixHint {
         $orgVariable     = $script:AzDevOpsOrgEnvVar
         $projectVariable = $script:AzDevOpsProjectEnvVar
 
-        return "Check `$env:$tokenVariable (a valid token with the Work Items scope - Read to view and sync, Read & write to create or update), `$env:$orgVariable, and `$env:$projectVariable."
+        $readScope     = $script:AzDevOpsRestScopeWorkItems
+        $writeScope    = $script:AzDevOpsRestScopeWorkItemsWrite
+        $teamScope     = $script:AzDevOpsRestScopeProjectTeam
+        $identityScope = $script:AzDevOpsRestScopeIdentity
+        $scopeHint     = "$readScope to view and sync work items; $writeScope to create, update, comment, or link; $teamScope and $identityScope for the team roster and @-mentions"
+
+        return "Check `$env:$tokenVariable (a valid token - $scopeHint), `$env:$orgVariable, and `$env:$projectVariable."
     }
 
     return 'Run az-Connect-AzDevOps.'

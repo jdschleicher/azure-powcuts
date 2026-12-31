@@ -47,11 +47,19 @@ Describe 'Azure DevOps REST write paths' {
             return $response
         }
 
+        function Get-TestRequestText {
+            # The body of the Nth recorded request, as sent.
+            param([int] $Index = 0)
+
+            $text = [System.Text.Encoding]::UTF8.GetString($script:Requests[$Index].Body)
+            return $text
+        }
+
         function Get-TestPatch {
             # The JSON Patch document of the Nth recorded request, parsed.
             param([int] $Index = 0)
 
-            $text  = [System.Text.Encoding]::UTF8.GetString($script:Requests[$Index].Body)
+            $text  = Get-TestRequestText -Index $Index
             $patch = @($text | ConvertFrom-Json)
             return $patch
         }
@@ -239,7 +247,7 @@ Describe 'Azure DevOps REST write paths' {
         It 'sends a single field as a one-element patch array' {
             $null = Set-AzDevOpsWorkItemField -Id 42 -Fields 'System.State=Closed'
 
-            $text = [System.Text.Encoding]::UTF8.GetString($script:Requests[0].Body)
+            $text = Get-TestRequestText
 
             $text.TrimStart() | Should -Match '^\['
         }
@@ -275,6 +283,8 @@ Describe 'Azure DevOps REST write paths' {
             @{ RelationType = 'related';     RefName = 'System.LinkTypes.Related' }
             @{ RelationType = 'successor';   RefName = 'System.LinkTypes.Dependency-Forward' }
             @{ RelationType = 'predecessor'; RefName = 'System.LinkTypes.Dependency-Reverse' }
+            @{ RelationType = 'duplicate of'; RefName = 'System.LinkTypes.Duplicate-Reverse' }
+            @{ RelationType = 'Tested By';   RefName = 'Microsoft.VSTS.Common.TestedBy-Forward' }
             @{ RelationType = 'Microsoft.VSTS.Common.Affects-Forward'; RefName = 'Microsoft.VSTS.Common.Affects-Forward' }
         ) {
             $null = Add-AzDevOpsWorkItemRelation -Id 101 -TargetId 7 -RelationType $RelationType
@@ -296,6 +306,8 @@ Describe 'Azure DevOps REST write paths' {
 
             $result.ExitCode | Should -Not -Be 0
             $result.Error | Should -Match "Unknown relation type 'cousin'"
+            $result.Error | Should -Match 'duplicate of'
+            $result.Error | Should -Match 'reference name'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
