@@ -266,7 +266,7 @@ flowchart TD
 
 Skipped on purpose: `Test-AzDevOpsExtensionInstalled` and `Test-AzDevOpsLoggedIn`. The smoke `az boards query` call already exercises both transitively, and a single failing query is faster + more authoritative than three individual probes. Env vars are no longer probed here either — `AZ_DEVOPS_ORG` / `AZ_PROJECT` were retired in favor of `az devops configure --defaults`, so the smoke query alone is sufficient.
 
-With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`. The `-SkipLiveProbe` gate the creators use is the exception: the write wrappers still call `az`, so it requires `Test-AzDevOpsCliPresent` in either mode and explains why with `Get-AzDevOpsWriteGateHint`.
+With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`. The `-SkipLiveProbe` gate the creators use makes no request in either mode: it only checks `Test-AzDevOpsTransportPresent` (the `az` CLI, or a token in REST mode) and names what is missing with `Get-AzDevOpsTransportMissingReason`.
 
 ---
 
@@ -888,7 +888,7 @@ graph LR
     TCli[Test-AzDevOpsCliPresent]:::priv
     TTransport[Test-AzDevOpsTransportPresent]:::priv
     AuthFixHint[Get-AzDevOpsAuthFixHint]:::priv
-    WriteGateHint[Get-AzDevOpsWriteGateHint]:::priv
+    MissingReason[Get-AzDevOpsTransportMissingReason]:::priv
     TExt[Test-AzDevOpsExtensionInstalled]:::priv
     TLog[Test-AzDevOpsLoggedIn]:::priv
     TSmoke[Invoke-AzDevOpsSmokeQuery]:::priv
@@ -984,6 +984,15 @@ graph LR
     RestArrayEnv[New-AzDevOpsRestArrayEnvelope]:::priv
     RestParseFail[New-AzDevOpsRestParseFailure]:::priv
     ParseResult[ConvertFrom-AzDevOpsAzJsonResult]:::priv
+
+    %% REST write paths (azdevops_db.ps1)
+    NewWIRest[New-AzDevOpsWorkItemRest]:::priv
+    AddRelRest[Add-AzDevOpsWorkItemRelationRest]:::priv
+    RestRelRef[Get-AzDevOpsRestRelationRefName]:::priv
+    RestFieldOp[New-AzDevOpsRestFieldOperation]:::priv
+    RestTokenOps[Add-AzDevOpsRestFieldTokenOperations]:::priv
+    RestPatchJson[ConvertTo-AzDevOpsRestPatchJson]:::priv
+    RestPatchSend[Send-AzDevOpsRestWorkItemPatch]:::priv
 
     %% Query echo helpers (azdevops_db.ps1)
     CmdDisp[Format-AzDevOpsCommandDisplay]:::priv
@@ -1247,8 +1256,8 @@ graph LR
     TTransport --> TCli
     TTransport --> IsRest
     TTransport --> RestToken
-    AuthAbort -- "-SkipLiveProbe (writes still need az)" --> TCli
-    AuthAbort --> WriteGateHint --> IsRest
+    AuthAbort --> TTransport
+    AuthAbort --> MissingReason --> IsRest
     AuthAbort --> AuthFixHint --> IsRest
     TestAuth --> TEnv
     TestAuth --> TSmoke
@@ -1375,6 +1384,26 @@ graph LR
     Identity --> IsRest
     UWTeamList --> IsRest
     UWTeamMembers --> IsRest
+    NewWI --> IsRest
+    SetField --> IsRest
+    AddDisc --> IsRest
+    AddRel --> IsRest
+    NewWI -.REST mode.-> NewWIRest
+    NewWIRest --> RestFieldOp
+    NewWIRest --> RestTokenOps --> RestFieldOp
+    NewWIRest --> RestPatchJson
+    NewWIRest -- "POST _apis/wit/workitems/$type (JSON Patch)" --> RestJson
+    SetField -.REST mode.-> RestTokenOps
+    SetField -.REST mode.-> RestPatchSend
+    AddDisc -. "REST mode: System.History" .-> RestFieldOp
+    AddDisc -.REST mode.-> RestPatchSend
+    AddRel -.REST mode.-> AddRelRest
+    AddRelRest --> RestRelRef
+    AddRelRest --> RestScope
+    AddRelRest --> RestFail
+    AddRelRest --> RestPatchSend
+    RestPatchSend --> RestPatchJson
+    RestPatchSend -- "PATCH _apis/wit/workitems/{id} (JSON Patch)" --> RestJson
     ConfDef --> IsRest
     ConfDef -.REST mode.-> RestScope
     ConfDef --> RestOrgOk

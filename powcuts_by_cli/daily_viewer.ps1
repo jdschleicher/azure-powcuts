@@ -1483,6 +1483,11 @@ function New-AzDevOpsDailyViewerFeatureWithStories {
 }
 
 
+# Shown by every write endpoint when Test-AzDevOpsCreateGate says no. The
+# reason itself (no az CLI, no REST token, no email) is on the server console.
+$script:AzDevOpsDailyViewerGateMessage = 'Not connected to Azure DevOps (az login, or the REST token in REST mode), or $env:AZ_USER_EMAIL is unset. See the server console.'
+
+
 function New-AzDevOpsDailyViewerCreateError {
     # Shape a create failure response — { StatusCode; Body{ ok:$false; error } } —
     # in one place so the validator and gate don't repeat the literal. 400 for a
@@ -1577,7 +1582,7 @@ function Invoke-AzDevOpsDailyViewerCreateWorkItem {
     }
 
     if (-not (Test-AzDevOpsCreateGate -CommandName 'daily-viewer create')) {
-        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message 'Not signed in to Azure DevOps (az login), or $env:AZ_USER_EMAIL is unset. See the server console.'
+        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message $script:AzDevOpsDailyViewerGateMessage
         return $failure
     }
 
@@ -2170,7 +2175,7 @@ function Invoke-AzDevOpsDailyViewerDraftPublish {
     }
 
     if (-not (Test-AzDevOpsCreateGate -CommandName 'daily-viewer draft publish')) {
-        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message 'Not signed in to Azure DevOps (az login), or $env:AZ_USER_EMAIL is unset. See the server console.'
+        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message $script:AzDevOpsDailyViewerGateMessage
         return $failure
     }
 
@@ -2431,7 +2436,7 @@ function Invoke-AzDevOpsDailyViewerTimerPost {
     $interrupted    = ($Payload.interrupted -eq $true)
 
     if (-not (Test-AzDevOpsCreateGate -CommandName 'daily-viewer timer')) {
-        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message 'Not signed in to Azure DevOps (az login), or $env:AZ_USER_EMAIL is unset. See the server console.'
+        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message $script:AzDevOpsDailyViewerGateMessage
         return $failure
     }
 
@@ -2686,7 +2691,7 @@ function Invoke-AzDevOpsDailyViewerUnplannedFirefight {
     $parentFeatureId = Get-AzDevOpsDailyViewerUnplannedParentId -Value $Payload.parentFeatureId
 
     if (-not (Test-AzDevOpsCreateGate -CommandName 'daily-viewer unplanned')) {
-        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message 'Not signed in to Azure DevOps (az login), or $env:AZ_USER_EMAIL is unset. See the server console.'
+        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message $script:AzDevOpsDailyViewerGateMessage
         return $failure
     }
 
@@ -2753,7 +2758,7 @@ function Invoke-AzDevOpsDailyViewerUnplannedRollup {
     param([Parameter(Mandatory)] [AllowNull()] $Payload)
 
     if (-not (Test-AzDevOpsCreateGate -CommandName 'daily-viewer unplanned rollup')) {
-        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message 'Not signed in to Azure DevOps (az login), or $env:AZ_USER_EMAIL is unset. See the server console.'
+        $failure = New-AzDevOpsDailyViewerCreateError -Code 200 -Message $script:AzDevOpsDailyViewerGateMessage
         return $failure
     }
 

@@ -281,7 +281,8 @@ function Test-AzDevOpsCreateGate {
     # @Me smoke test: for a create command the `az boards work-item create`
     # call that follows is the authoritative auth check, so an upfront probe is
     # a redundant az round-trip. A valid auth memo still short-circuits; a stale
-    # memo only re-confirms the az CLI is on PATH.
+    # memo only re-confirms the az CLI is on PATH (or, in REST mode, that a
+    # token is set).
     param([Parameter(Mandatory)] [string] $CommandName)
 
     if (-not (Assert-AzDevOpsAuthOrAbort -CommandName $CommandName -SkipLiveProbe)) {
