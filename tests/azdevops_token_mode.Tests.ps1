@@ -303,6 +303,29 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'aborts with no request when the token is removed after auth was proven' {
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-Sync-AzDevOpsCache' | Should -BeTrue
+
+            $env:AZURE_DEVOPS_EXT_PAT = $null
+            $script:Requests.Clear()
+
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-Sync-AzDevOpsCache' | Should -BeFalse
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeFalse
+
+            (Get-TestHostText) | Should -Match 'az-Sync-AzDevOpsCache aborted - no REST token is set'
+            $script:Requests.Count | Should -Be 0
+        }
+
+        It 'skips the smoke query while the auth memo is fresh' {
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-Sync-AzDevOpsCache' | Should -BeTrue
+
+            $script:Requests.Clear()
+
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-Sync-AzDevOpsCache' | Should -BeTrue
+
+            $script:Requests.Count | Should -Be 0
+        }
+
         It 'aborts a read command when the token is rejected' {
             Set-TestQueryRejected
 

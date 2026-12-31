@@ -292,9 +292,8 @@ function Assert-AzDevOpsAuthOrAbort {
     # -SkipLiveProbe suppresses the live `az boards query` @Me smoke test for
     # write commands (the az-New-AzDevOps* creators) where the create call that
     # immediately follows is itself the authoritative auth check - a separate
-    # upfront probe is a redundant network round-trip there. With the switch a
-    # valid auth memo still short-circuits to $true; when the memo is stale the
-    # gate only confirms the transport is there - the az CLI on PATH, or a
+    # upfront probe is a redundant network round-trip there. With the switch
+    # the gate only confirms the transport is there - the az CLI on PATH, or a
     # token in REST mode (a local lookup either way, no az process and no
     # request) - and trusts the create to surface any auth error via its own
     # STEP FAILED path. Read/sync commands omit the switch and keep failing
@@ -304,17 +303,21 @@ function Assert-AzDevOpsAuthOrAbort {
         [switch] $SkipLiveProbe
     )
 
-    if (Test-AzDevOpsAuthMemoValid) {
-        return $true
-    }
-
     # No transport (no az CLI, or no token in REST mode) is a local fact: say
-    # which, and make no request.
+    # which, and make no request. Checked before the memo, so a token removed
+    # since auth was last proven stops the command here instead of failing
+    # once per call further in.
     if (-not (Test-AzDevOpsTransportPresent)) {
+        Clear-AzDevOpsAuthMemo
+
         $missing = Get-AzDevOpsTransportMissingReason
         $fixHint = Get-AzDevOpsAuthFixHint
         Write-Host "$CommandName aborted - $missing. $fixHint" -ForegroundColor Red
         return $false
+    }
+
+    if (Test-AzDevOpsAuthMemoValid) {
+        return $true
     }
 
     if ($SkipLiveProbe) {
