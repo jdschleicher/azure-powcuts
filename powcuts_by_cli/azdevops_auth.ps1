@@ -115,20 +115,26 @@ function Get-AzDevOpsAuthFixHint {
         $orgVariable     = $script:AzDevOpsOrgEnvVar
         $projectVariable = $script:AzDevOpsProjectEnvVar
 
-        return "Check `$env:$tokenVariable (token valid, Work Items read scope), `$env:$orgVariable, and `$env:$projectVariable."
+        $readScope     = $script:AzDevOpsRestScopeWorkItems
+        $writeScope    = $script:AzDevOpsRestScopeWorkItemsWrite
+        $teamScope     = $script:AzDevOpsRestScopeProjectTeam
+        $identityScope = $script:AzDevOpsRestScopeIdentity
+        $scopeHint     = "$readScope to view and sync work items; $writeScope to create, update, comment, or link; $teamScope and $identityScope for the team roster and @-mentions"
+
+        return "Check `$env:$tokenVariable (a valid token - $scopeHint), `$env:$orgVariable, and `$env:$projectVariable."
     }
 
     return 'Run az-Connect-AzDevOps.'
 }
 
 
-function Get-AzDevOpsWriteGateHint {
-    # What to tell the user when a write command finds no az CLI, per transport.
+function Get-AzDevOpsTransportMissingReason {
+    # Why Test-AzDevOpsTransportPresent said no, per transport.
     if (Test-AzDevOpsRestTransport) {
-        return 'REST mode covers reads only - creating and updating work items still needs the az CLI.'
+        return 'no REST token is set'
     }
 
-    return 'Run az-Connect-AzDevOps.'
+    return 'az CLI not found on PATH'
 }
 
 
@@ -225,11 +231,11 @@ function Assert-AzDevOpsAuthOrAbort {
     # immediately follows is itself the authoritative auth check - a separate
     # upfront probe is a redundant network round-trip there. With the switch a
     # valid auth memo still short-circuits to $true; when the memo is stale the
-    # gate only confirms the az CLI is on PATH (a local Get-Command lookup, no
-    # az process) and trusts the create to surface any auth error via its own
-    # STEP FAILED path. That holds in REST mode too: the write wrappers still
-    # call az, so a token alone must not open this gate. Read/sync commands
-    # omit the switch and keep failing fast.
+    # gate only confirms the transport is there - the az CLI on PATH, or a
+    # token in REST mode (a local lookup either way, no az process and no
+    # request) - and trusts the create to surface any auth error via its own
+    # STEP FAILED path. Read/sync commands omit the switch and keep failing
+    # fast.
     param(
         [Parameter(Mandatory)] [string] $CommandName,
         [switch] $SkipLiveProbe
@@ -240,9 +246,10 @@ function Assert-AzDevOpsAuthOrAbort {
     }
 
     if ($SkipLiveProbe) {
-        if (-not (Test-AzDevOpsCliPresent)) {
-            $writeHint = Get-AzDevOpsWriteGateHint
-            Write-Host "$CommandName aborted - az CLI not found on PATH. $writeHint" -ForegroundColor Red
+        if (-not (Test-AzDevOpsTransportPresent)) {
+            $missing = Get-AzDevOpsTransportMissingReason
+            $fixHint = Get-AzDevOpsAuthFixHint
+            Write-Host "$CommandName aborted - $missing. $fixHint" -ForegroundColor Red
             return $false
         }
 

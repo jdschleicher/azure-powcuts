@@ -19,7 +19,7 @@
 #     Token (see the "REST transport" section below). The read wrappers pick
 #     it when Get-AzDevOpsTransport returns 'Rest' and reshape the response to
 #     what `az` prints, so callers and cache files are transport-agnostic.
-#     The write wrappers are still az-only.
+#     The write wrappers pick it the same way and send JSON Patch requests.
 #
 # Diagnostic echoes:
 #   - Every call through Invoke-AzDevOpsAzJson echoes the assembled `az`
@@ -374,6 +374,30 @@ $script:AzDevOpsRestValueProperty       = 'value'           # the array a REST l
 $script:AzDevOpsRestScopeWorkItems      = 'Work Items (Read)'
 $script:AzDevOpsRestScopeProjectTeam    = 'Project and Team (Read)'
 $script:AzDevOpsRestScopeIdentity       = 'Identity (Read)'
+$script:AzDevOpsRestScopeWorkItemsWrite = 'Work Items (Read & write)'
+$script:AzDevOpsRestWorkItemsPath       = '_apis/wit/workitems'
+$script:AzDevOpsRestPatchContentType    = 'application/json-patch+json'
+$script:AzDevOpsRestPatchAddOperation   = 'add'
+$script:AzDevOpsRestFieldPathPrefix     = '/fields/'
+$script:AzDevOpsRestRelationAppendPath  = '/relations/-'   # JSON Patch: append to the relations array
+
+# The friendly relation names `az boards work-item relation add` takes, mapped
+# to the link type reference names the REST API wants. az resolves a name
+# against the org's live link types; this table covers the stock ones, and a
+# reference name passes through for anything else (custom link types).
+$script:AzDevOpsRestRelationRefNames = [ordered]@{
+    'parent'       = 'System.LinkTypes.Hierarchy-Reverse'
+    'child'        = 'System.LinkTypes.Hierarchy-Forward'
+    'related'      = 'System.LinkTypes.Related'
+    'successor'    = 'System.LinkTypes.Dependency-Forward'
+    'predecessor'  = 'System.LinkTypes.Dependency-Reverse'
+    'duplicate'    = 'System.LinkTypes.Duplicate-Forward'
+    'duplicate of' = 'System.LinkTypes.Duplicate-Reverse'
+    'tested by'    = 'Microsoft.VSTS.Common.TestedBy-Forward'
+    'tests'        = 'Microsoft.VSTS.Common.TestedBy-Reverse'
+    'affects'      = 'Microsoft.VSTS.Common.Affects-Forward'
+    'affected by'  = 'Microsoft.VSTS.Common.Affects-Reverse'
+}
 
 
 function Get-AzDevOpsTransport {
@@ -515,7 +539,18 @@ function Test-AzDevOpsRestOrgUrl {
     # token goes out in a Basic auth header, so a plain-http, scheme-less, or
     # malformed organization URL must never be called - and a URL carrying
     # user:password@ (the shape of a copied git remote) must never be echoed.
+    # A '?', a '#', or a '.' / '..' segment is refused too: each would send the
+    # request somewhere other than the organization the echo line shows.
     param([AllowEmptyString()] [string] $Org)
+
+    if (-not (Test-AzDevOpsRestPath -Path $Org)) {
+        return $false
+    }
+
+    $queryMarker = '?'
+    if ($Org.Contains($queryMarker)) {
+        return $false
+    }
 
     $parsed   = $null
     $isParsed = [uri]::TryCreate($Org, [System.UriKind]::Absolute, [ref]$parsed)
@@ -1525,12 +1560,198 @@ function Assert-AzDevOpsFieldTokens {
 }
 
 
+# ---------------------------------------------------------------------------
+# REST write paths.
+#
+# The write wrappers below ask Test-AzDevOpsRestTransport and, in REST mode,
+# send a JSON Patch document (an array of { op, path, value }) through
+# Invoke-AzDevOpsRestJson. Every write answers with the full work item, which
+# is what `az boards work-item create / update` print, so the envelope passes
+# through untouched. `relation add` returns the work item too, but its `rel`
+# values are reference names where az prints friendly ones. The echo line
+# shows the method and URL only, never the patch body.
+# ---------------------------------------------------------------------------
+
+function New-AzDevOpsRestFieldOperation {
+    # One JSON Patch 'add' for a field. The value goes as a string, as az's
+    # --fields sends it; Azure DevOps converts it for numeric and date fields.
+    param(
+        [Parameter(Mandatory)] [string] $RefName,
+        [AllowEmptyString()] [string] $Value
+    )
+
+    $operation = [ordered]@{
+        op    = $script:AzDevOpsRestPatchAddOperation
+        path  = "$($script:AzDevOpsRestFieldPathPrefix)$RefName"
+        value = $Value
+    }
+
+    return $operation
+}
+
+
+function Add-AzDevOpsRestFieldTokenOperations {
+    # Appends one field operation per 'Ref.Name=value' token to $Operations.
+    # Tokens are split on the first '=' only, so a value may contain '='.
+    # Callers run Assert-AzDevOpsFieldTokens first, so every token has one.
+    param(
+        [Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]] $Operations,
+        [string[]] $Fields
+    )
+
+    $assignmentMarker = '='
+    $maxParts         = 2
+
+    foreach ($token in $Fields) {
+        $parts     = $token.Split($assignmentMarker, $maxParts)
+        $operation = New-AzDevOpsRestFieldOperation -RefName $parts[0] -Value $parts[1]
+
+        $Operations.Add($operation)
+    }
+}
+
+
+function ConvertTo-AzDevOpsRestPatchJson {
+    # Serializes $Operations as a JSON Patch document - always an array, even
+    # for a single operation.
+    param([Parameter(Mandatory)] [object[]] $Operations)
+
+    $patchDepth = 5
+    $json       = ConvertTo-Json -InputObject $Operations -Depth $patchDepth -Compress
+
+    return $json
+}
+
+
+function Send-AzDevOpsRestWorkItemPatch {
+    # PATCHes $Operations onto an existing work item and returns the envelope;
+    # Json is the updated work item.
+    param(
+        [Parameter(Mandatory)] [int] $Id,
+        [Parameter(Mandatory)] [object[]] $Operations
+    )
+
+    $path = "$($script:AzDevOpsRestWorkItemsPath)/$Id"
+    $body = ConvertTo-AzDevOpsRestPatchJson -Operations $Operations
+
+    $result = Invoke-AzDevOpsRestJson -Method PATCH -Path $path -Body $body -ContentType $script:AzDevOpsRestPatchContentType -OrganizationScoped -RequiredScope $script:AzDevOpsRestScopeWorkItemsWrite
+
+    return $result
+}
+
+
+function New-AzDevOpsWorkItemRest {
+    # REST twin of `az boards work-item create`: POSTs a JSON Patch document to
+    # _apis/wit/workitems/$<type> in the project. The named parameters map to
+    # their System.* fields; -Fields tokens are added after them.
+    param(
+        [Parameter(Mandatory)] [string] $Type,
+        [Parameter(Mandatory)] [string] $Title,
+        [string]   $Description,
+        [string]   $AssignedTo,
+        [string]   $Project,
+        [string]   $Area,
+        [string]   $Iteration,
+        [string[]] $Fields
+    )
+
+    $typeMarker = '$'
+
+    $namedFields = [ordered]@{
+        'System.Title'         = $Title
+        'System.Description'   = $Description
+        'System.AssignedTo'    = $AssignedTo
+        'System.AreaPath'      = $Area
+        'System.IterationPath' = $Iteration
+    }
+
+    $operations = New-Object System.Collections.Generic.List[object]
+
+    foreach ($kv in $namedFields.GetEnumerator()) {
+        if ($kv.Value) {
+            $operation = New-AzDevOpsRestFieldOperation -RefName $kv.Key -Value $kv.Value
+            $operations.Add($operation)
+        }
+    }
+
+    Add-AzDevOpsRestFieldTokenOperations -Operations $operations -Fields $Fields
+
+    $escapedType = [uri]::EscapeDataString($Type)
+    $path        = "$($script:AzDevOpsRestWorkItemsPath)/$typeMarker$escapedType"
+    $body        = ConvertTo-AzDevOpsRestPatchJson -Operations $operations
+
+    $result = Invoke-AzDevOpsRestJson -Method POST -Path $path -Body $body -ContentType $script:AzDevOpsRestPatchContentType -Project $Project -RequiredScope $script:AzDevOpsRestScopeWorkItemsWrite
+
+    return $result
+}
+
+
+function Get-AzDevOpsRestRelationRefName {
+    # Maps the friendly relation names `az boards work-item relation add`
+    # accepts to the link type reference name the REST API wants. A value that
+    # already looks like a reference name (it has a dot) passes through;
+    # anything else returns ''.
+    param([Parameter(Mandatory)] [string] $RelationType)
+
+    $refNameMarker = '.'
+    $friendlyName  = $RelationType.Trim()
+
+    if ($script:AzDevOpsRestRelationRefNames.Contains($friendlyName)) {
+        $known = $script:AzDevOpsRestRelationRefNames[$friendlyName]
+        return $known
+    }
+
+    if ($friendlyName.Contains($refNameMarker)) {
+        return $friendlyName
+    }
+
+    return ''
+}
+
+
+function Add-AzDevOpsWorkItemRelationRest {
+    # REST twin of `az boards work-item relation add`: appends one relation
+    # pointing at the target work item's API URL.
+    param(
+        [Parameter(Mandatory)] [int]    $Id,
+        [Parameter(Mandatory)] [int]    $TargetId,
+        [Parameter(Mandatory)] [string] $RelationType
+    )
+
+    $relationRefName = Get-AzDevOpsRestRelationRefName -RelationType $RelationType
+    if (-not $relationRefName) {
+        $knownNames = $script:AzDevOpsRestRelationRefNames.Keys -join ', '
+        $failure    = New-AzDevOpsRestFailure -Message "Unknown relation type '$RelationType' - use one of: $knownNames; or a link type reference name such as System.LinkTypes.Related."
+        return $failure
+    }
+
+    $scope     = Get-AzDevOpsRestScope
+    $targetUrl = "$($scope.Org.TrimEnd('/'))/$($script:AzDevOpsRestWorkItemsPath)/$TargetId"
+
+    $operation = [ordered]@{
+        op    = $script:AzDevOpsRestPatchAddOperation
+        path  = $script:AzDevOpsRestRelationAppendPath
+        value = [ordered]@{
+            rel = $relationRefName
+            url = $targetUrl
+        }
+    }
+
+    $result = Send-AzDevOpsRestWorkItemPatch -Id $Id -Operations @($operation)
+
+    return $result
+}
+
+
 function New-AzDevOpsWorkItem {
     # `az boards work-item create` wrapper. Title and Type are required; every
     # other parameter is optional so callers can populate only what they have.
     # Pass field overrides as -Fields @('Microsoft.VSTS.Common.Priority=2', ...).
     # Returns the canonical { Json, Error, ExitCode } envelope; the caller
     # ConvertFrom-Json's the created work-item shape.
+    #
+    # -Open asks az to open the new item in the browser; it has no effect in
+    # REST mode (no caller in the suite passes it).
     param(
         [Parameter(Mandatory)] [string]   $Type,
         [Parameter(Mandatory)] [string]   $Title,
@@ -1544,6 +1765,11 @@ function New-AzDevOpsWorkItem {
     )
 
     Assert-AzDevOpsFieldTokens -Fields $Fields
+
+    if (Test-AzDevOpsRestTransport) {
+        $restResult = New-AzDevOpsWorkItemRest -Type $Type -Title $Title -Description $Description -AssignedTo $AssignedTo -Project $Project -Area $Area -Iteration $Iteration -Fields $Fields
+        return $restResult
+    }
 
     $argList = @(
         'boards', 'work-item', 'create',
@@ -1612,6 +1838,11 @@ function Add-AzDevOpsWorkItemRelation {
         [Parameter(Mandatory)] [string] $RelationType
     )
 
+    if (Test-AzDevOpsRestTransport) {
+        $restResult = Add-AzDevOpsWorkItemRelationRest -Id $Id -TargetId $TargetId -RelationType $RelationType
+        return $restResult
+    }
+
     $result = Invoke-AzDevOpsAzJson -ArgList @(
         'boards', 'work-item', 'relation', 'add',
         '--id',            "$Id",
@@ -1628,11 +1859,22 @@ function Add-AzDevOpsDiscussionComment {
     # canonical { Json, Error, ExitCode } envelope; the parsed JSON is the
     # updated work-item shape (same as `az boards work-item update`). The
     # always-on echo from Invoke-AzDevOpsAzJson surfaces the assembled az
-    # command so the user can see exactly what was posted.
+    # command so the user can see exactly what was posted; in REST mode the
+    # echo is the method and URL only.
     param(
         [Parameter(Mandatory)] [int]    $Id,
         [Parameter(Mandatory)] [string] $Body
     )
+
+    if (Test-AzDevOpsRestTransport) {
+        # A discussion comment is a write to System.History - what az's
+        # --discussion does under the hood.
+        $historyRefName = 'System.History'
+        $operation      = New-AzDevOpsRestFieldOperation -RefName $historyRefName -Value $Body
+
+        $restResult = Send-AzDevOpsRestWorkItemPatch -Id $Id -Operations @($operation)
+        return $restResult
+    }
 
     $result = Invoke-AzDevOpsAzJson -ArgList @(
         'boards', 'work-item', 'update',
@@ -1656,6 +1898,14 @@ function Set-AzDevOpsWorkItemField {
     )
 
     Assert-AzDevOpsFieldTokens -Fields $Fields
+
+    if (Test-AzDevOpsRestTransport) {
+        $operations = New-Object System.Collections.Generic.List[object]
+        Add-AzDevOpsRestFieldTokenOperations -Operations $operations -Fields $Fields
+
+        $restResult = Send-AzDevOpsRestWorkItemPatch -Id $Id -Operations $operations
+        return $restResult
+    }
 
     $argList = @('boards', 'work-item', 'update', '--id', "$Id", '--fields') + $Fields
 
@@ -1686,7 +1936,7 @@ function Get-AzDevOpsWorkItem {
             $expandAllQuery
         }
 
-        $restPath   = "_apis/wit/workitems/$Id`?$restQuery"
+        $restPath   = "$($script:AzDevOpsRestWorkItemsPath)/$Id`?$restQuery"
         $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped -RequiredScope $script:AzDevOpsRestScopeWorkItems
         return $restResult
     }

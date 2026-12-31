@@ -648,23 +648,23 @@ Describe 'Azure DevOps REST read paths' {
             $printed | Should -Not -Match 'az-Connect-AzDevOps'
         }
 
-        It 'keeps the write gate shut on a token alone - writes still need az' {
+        It 'opens the write gate on a token alone, with no az and no request' {
             Mock Test-AzDevOpsCliPresent {
                 $false
             }
 
-            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeFalse
-
-            ($script:HostLines -join "`n") | Should -Match 'REST mode covers reads only'
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeTrue
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
-        It 'opens the write gate in REST mode when az is on PATH' {
-            Mock Test-AzDevOpsCliPresent {
-                $true
-            }
+        It 'keeps the write gate shut with no token and names the variable' {
+            $env:AZURE_DEVOPS_EXT_PAT = $null
 
-            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeTrue
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeFalse
+
+            $printed = $script:HostLines -join "`n"
+            $printed | Should -Match 'no REST token is set'
+            $printed | Should -Match 'AZURE_DEVOPS_EXT_PAT'
         }
     }
 
