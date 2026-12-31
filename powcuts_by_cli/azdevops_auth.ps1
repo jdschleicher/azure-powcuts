@@ -94,6 +94,34 @@ function Test-AzDevOpsCliPresent {
 }
 
 
+function Test-AzDevOpsTransportPresent {
+    # The local, no-network precondition for talking to Azure DevOps at all:
+    # the `az` CLI on PATH, or - in REST mode - a token in the environment.
+    if (Test-AzDevOpsRestTransport) {
+        $token    = Get-AzDevOpsRestToken
+        $hasToken = [bool]$token
+        return $hasToken
+    }
+
+    $hasCli = Test-AzDevOpsCliPresent
+    return $hasCli
+}
+
+
+function Get-AzDevOpsAuthFixHint {
+    # What to tell the user when the auth gate fails, per transport.
+    if (Test-AzDevOpsRestTransport) {
+        $tokenVariable   = $script:AzDevOpsRestTokenEnvVar
+        $orgVariable     = $script:AzDevOpsOrgEnvVar
+        $projectVariable = $script:AzDevOpsProjectEnvVar
+
+        return "Check `$env:$tokenVariable (token valid, Work Items read scope), `$env:$orgVariable, and `$env:$projectVariable."
+    }
+
+    return 'Run az-Connect-AzDevOps.'
+}
+
+
 function Test-AzDevOpsExtensionInstalled {
     $name = az extension list --query "[?name=='azure-devops'].name" -o tsv 2>$null
     return ($LASTEXITCODE -eq 0 -and $name -eq 'azure-devops')
@@ -163,7 +191,7 @@ function Test-AzDevOpsAuthMemoValid {
 
 
 function az-Test-AzDevOpsAuth {
-    if (-not (Test-AzDevOpsCliPresent)) {
+    if (-not (Test-AzDevOpsTransportPresent)) {
         return $false
     }
     if ($null -eq (Invoke-AzDevOpsSmokeQuery)) {
@@ -187,8 +215,8 @@ function Assert-AzDevOpsAuthOrAbort {
     # immediately follows is itself the authoritative auth check - a separate
     # upfront probe is a redundant network round-trip there. With the switch a
     # valid auth memo still short-circuits to $true; when the memo is stale the
-    # gate only confirms the az CLI is on PATH (a local Get-Command lookup, no
-    # az process) and trusts the create to surface any auth error via its own
+    # gate only confirms the az CLI is on PATH - or, in REST mode, that a token
+    # is set - (a local lookup, no az process) and trusts the create to surface any auth error via its own
     # STEP FAILED path. Read/sync commands omit the switch and keep failing fast.
     param(
         [Parameter(Mandatory)] [string] $CommandName,
@@ -200,8 +228,15 @@ function Assert-AzDevOpsAuthOrAbort {
     }
 
     if ($SkipLiveProbe) {
-        if (-not (Test-AzDevOpsCliPresent)) {
-            Write-Host "$CommandName aborted - az CLI not found on PATH. Run az-Connect-AzDevOps." -ForegroundColor Red
+        if (-not (Test-AzDevOpsTransportPresent)) {
+            $missing = if (Test-AzDevOpsRestTransport) {
+                'no REST token is set'
+            } else {
+                'az CLI not found on PATH'
+            }
+
+            $fixHint = Get-AzDevOpsAuthFixHint
+            Write-Host "$CommandName aborted - $missing. $fixHint" -ForegroundColor Red
             return $false
         }
 
@@ -214,7 +249,8 @@ function Assert-AzDevOpsAuthOrAbort {
     }
 
     Clear-AzDevOpsAuthMemo
-    Write-Host "$CommandName aborted - az-Test-AzDevOpsAuth returned false. Run az-Connect-AzDevOps." -ForegroundColor Red
+    $fixHint = Get-AzDevOpsAuthFixHint
+    Write-Host "$CommandName aborted - az-Test-AzDevOpsAuth returned false. $fixHint" -ForegroundColor Red
     return $false
 }
 

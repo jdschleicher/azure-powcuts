@@ -146,7 +146,7 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 ├── powcuts_by_cli/
 │   ├── pow_common.ps1                  # Shared helpers: spinner, WPF building blocks, platform checks (loaded first)
 │   ├── pow_timer.ps1                   # Pomodoro timer, debrief, and integrations
-│   ├── azdevops_db.ps1                 # `az boards` data-plane wrappers; every az call goes through Invoke-AzDevOpsAzJson
+│   ├── azdevops_db.ps1                 # Data-plane wrappers; az calls go through Invoke-AzDevOpsAzJson, opt-in REST calls through Invoke-AzDevOpsRestJson
 │   ├── azdevops_auth.ps1               # Setup, diagnostics, az-Connect-AzDevOps
 │   ├── azdevops_paths.ps1              # Filesystem layout and WIQL / template defaults
 │   ├── azdevops_sync.ps1               # Cache sync and silent on-open refresh
@@ -187,6 +187,8 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 ├── tests/
 │   ├── check_parse.ps1                 # Fails on any .ps1 syntax error
 │   ├── azdevops_setup.Tests.ps1        # URL parsing and profile-block rewrite
+│   ├── azdevops_rest.Tests.ps1         # REST transport core and token handling (HTTP mocked)
+│   ├── azdevops_rest_reads.Tests.ps1   # REST read wrappers return the same shape as az (HTTP mocked)
 │   └── no_readonly_automatic_assignments.Tests.ps1
 ├── vscode_snippets/azure-cli.code-snippets
 └── .claude/commands/                   # Slash commands

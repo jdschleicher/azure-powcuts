@@ -532,7 +532,7 @@ function Get-AzDevOpsPlatform {
 # Start-AzDevOpsBackgroundSync runs on shell open (invoked from azure_powcuts_home.ps1
 # after every azdevops_*.ps1 file is dot-sourced, so the active-project cache
 # path resolves correctly). It keeps the foreground gate cheap — opt-out env
-# var, az present, stale/missing cache, no active lock — then spawns a detached,
+# var, az present (or a REST token set), stale/missing cache, no active lock — then spawns a detached,
 # hidden pwsh running az-Sync-AzDevOpsCache so the interactive prompt is never
 # blocked. The network auth check is intentionally NOT done in the foreground
 # (az-Test-AzDevOpsAuth runs a smoke query that would stall the shell); it lives
@@ -592,7 +592,7 @@ function Start-AzDevOpsBackgroundSync {
         return
     }
 
-    if (-not (Test-AzDevOpsCliPresent)) {
+    if (-not (Test-AzDevOpsTransportPresent)) {
         return
     }
 
