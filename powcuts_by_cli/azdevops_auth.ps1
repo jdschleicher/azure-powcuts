@@ -19,16 +19,27 @@
 # Step functions invoked by az-Connect-AzDevOps (also exposed for direct use,
 # e.g. to debug a single failing step). Each returns a [PSCustomObject]
 # with Ok (bool) and FailMessage (string or $null) properties, and prints
-# its own status:
-#   az-Confirm-AzDevOpsCli              - step 1 (CLI on PATH + version echo; offers install)
-#   az-Confirm-AzDevOpsExtension        - step 2 (azure-devops extension; offers install)
-#   az-Confirm-AzDevOpsEnvVars          - step 3 (required $profile env vars set)
-#   az-Confirm-AzDevOpsLogin            - step 4 (az login session; offers login)
-#   az-Set-AzDevOpsDefaults             - step 5 (az devops configure --defaults)
-#   az-Confirm-AzDevOpsQueryFiles       - step 6 (seed ~/.bashcuts-az-devops-app/config WIQL files)
-#   az-Confirm-AzDevOpsSmokeQuery       - step 7 (az boards query smoke test)
+# its own status. Get-AzDevOpsConnectSteps picks the list by transport.
 #
-# Silent diagnostic helpers (pure checks, no I/O — used by az-Test-AzDevOpsAuth):
+# With the az CLI (the default):
+#   az-Confirm-AzDevOpsCli              - CLI on PATH + version echo; offers install
+#   az-Confirm-AzDevOpsExtension        - azure-devops extension; offers install
+#   az-Confirm-AzDevOpsEnvVars          - optional $profile env vars
+#   az-Confirm-AzDevOpsProjectMap       - opt-in multi-project map
+#   az-Confirm-AzDevOpsLogin            - az login session; offers login
+#   az-Set-AzDevOpsDefaults             - az devops configure --defaults
+#   az-Confirm-AzDevOpsQueryFiles       - seed ~/.bashcuts-az-devops-app/config WIQL files
+#   az-Confirm-AzDevOpsSmokeQuery       - "assigned to me" smoke query
+#
+# In token mode ($env:AZ_DEVOPS_TRANSPORT = 'rest') the CLI, extension, login,
+# and defaults steps are replaced by:
+#   az-Confirm-AzDevOpsToken            - a Personal Access Token is set
+#   az-Confirm-AzDevOpsOrgProject       - organization URL and project resolve
+#
+# Diagnostic helpers (az-Test-AzDevOpsAuth is silent except for one hint line
+# in token mode when no token is set):
+#   Test-AzDevOpsAuthLive            - silent: transport present + smoke query answers
+#   Invoke-AzDevOpsSmokeProbe        - the smoke query, returning { Count; Error }
 #   Test-AzDevOpsCliPresent          - is the `az` CLI on PATH?
 #   Test-AzDevOpsExtensionInstalled  - is the `azure-devops` extension installed?
 #   Get-AzDevOpsMissingEnvVars       - returns array of required env vars not set
@@ -150,13 +161,15 @@ function Test-AzDevOpsLoggedIn {
 }
 
 
+$script:AzDevOpsSmokeWiql = 'Select [System.Id] From WorkItems Where [System.AssignedTo] = @Me'
+
+
 function Invoke-AzDevOpsSmokeProbe {
     # Runs the "assigned to me" smoke query on the active transport. Returns
     # { Count; Error }: Count is $null on failure, and Error then carries the
     # transport's message (already masked in REST mode) so a setup step can
     # show why.
-    $wiql   = 'Select [System.Id] From WorkItems Where [System.AssignedTo] = @Me'
-    $result = Invoke-AzDevOpsBoardsQuery -Wiql $wiql
+    $result = Invoke-AzDevOpsBoardsQuery -Wiql $script:AzDevOpsSmokeWiql
 
     $probe = [PSCustomObject]@{
         Count = $null
@@ -226,7 +239,8 @@ function Test-AzDevOpsAuthMemoValid {
 
 
 function Get-AzDevOpsTokenMissingHint {
-    # The one line every token-mode command prints when no token is set.
+    # Printed by az-Test-AzDevOpsAuth and the connect flow's token step when
+    # no token is set. (The abort gate words its own line.)
     $tokenVariable = $script:AzDevOpsRestTokenEnvVar
     $hint          = "No token set - put an Azure DevOps Personal Access Token in `$env:$tokenVariable (see 'Token mode' in the README)."
 
@@ -270,9 +284,10 @@ function Assert-AzDevOpsAuthOrAbort {
     # Standard auth-test-and-abort prologue used by every command that calls
     # az on the user's behalf (az-Sync-AzDevOpsCache, az-New-AzDevOpsUserStory,
     # az-Initialize-AzDevOpsSchema, az-Test-AzDevOpsSchema). Returns $true when
-    # auth is good. On failure, prints the standard "<command> aborted -
-    # az-Test-AzDevOpsAuth returned false. Run az-Connect-AzDevOps." line and
-    # returns $false so callers `if (-not (Assert-...)) { return }`.
+    # auth is good. On failure, prints one "<command> aborted - <why>. <fix>"
+    # line - the transport is missing (no az CLI, or no token in REST mode), or
+    # the smoke query failed - and returns $false so callers
+    # `if (-not (Assert-...)) { return }`.
     #
     # -SkipLiveProbe suppresses the live `az boards query` @Me smoke test for
     # write commands (the az-New-AzDevOps* creators) where the create call that
@@ -725,14 +740,39 @@ function az-Open-HierarchyWiqls {
 }
 
 
+function Write-AzDevOpsStepFailure {
+    # Prints a failed setup step - a red "X <headline>" line and an optional
+    # indented hint - and returns the failed step result. FailMessage is what
+    # the NOT READY verdict shows; it defaults to the headline.
+    param(
+        [Parameter(Mandatory)] [string] $Headline,
+        [string] $Hint,
+        [string] $FailMessage
+    )
+
+    Write-Host "  X $Headline" -ForegroundColor Red
+
+    if ($Hint) {
+        Write-Host "    $Hint"
+    }
+
+    $verdictText = if ($FailMessage) {
+        $FailMessage
+    } else {
+        $Headline
+    }
+
+    $failed = New-AzDevOpsStepResult -Ok $false -FailMessage $verdictText
+    return $failed
+}
+
+
 function az-Confirm-AzDevOpsToken {
     # REST mode step: a token is set. Only its presence is checked here (and
     # never its value printed); the smoke query proves it is valid.
     if (-not (Test-AzDevOpsTransportPresent)) {
-        $hint = Get-AzDevOpsTokenMissingHint
-        Write-Host "  X $hint" -ForegroundColor Red
-
-        $missing = New-AzDevOpsStepResult -Ok $false -FailMessage 'no token set'
+        $hint    = Get-AzDevOpsTokenMissingHint
+        $missing = Write-AzDevOpsStepFailure -Headline $hint -FailMessage 'no token set'
         return $missing
     }
 
@@ -746,37 +786,39 @@ function az-Confirm-AzDevOpsToken {
 
 function az-Confirm-AzDevOpsOrgProject {
     # REST mode step: the organization URL and project the token will be sent
-    # to. Both come from the env vars (or the active project map entry), and
-    # the organization must be a plain https URL.
+    # to. Both come from the env vars (or the active project map entry). The
+    # organization is printed only once it has passed the transport's own
+    # check, so a URL carrying credentials is never echoed.
     $orgVariable     = $script:AzDevOpsOrgEnvVar
     $projectVariable = $script:AzDevOpsProjectEnvVar
+    $orgExample      = $script:AzDevOpsOrgUrlExample
     $scope           = Get-AzDevOpsRestScope
+    $problem         = Get-AzDevOpsRestScopeProblem -Scope $scope
 
-    if (-not $scope.Org) {
-        Write-Host "  X organization not set" -ForegroundColor Red
-        Write-Host "    Add to `$profile: `$env:$orgVariable = 'https://dev.azure.com/myorg'"
+    switch ($problem) {
+        $script:AzDevOpsRestScopeNoOrg {
+            $noOrg = Write-AzDevOpsStepFailure -Headline 'organization not set' -Hint "Add to `$profile: `$env:$orgVariable = '$orgExample'"
+            return $noOrg
+        }
 
-        $noOrg = New-AzDevOpsStepResult -Ok $false -FailMessage 'organization not set'
-        return $noOrg
-    }
-
-    $isOrgUsable = Test-AzDevOpsRestOrgUrl -Org $scope.Org
-    if (-not $isOrgUsable) {
-        Write-Host "  X `$env:$orgVariable is not a usable organization URL" -ForegroundColor Red
-        Write-Host "    It must be a full https URL with no embedded credentials, like https://dev.azure.com/myorg"
-
-        $badOrg = New-AzDevOpsStepResult -Ok $false -FailMessage 'organization URL not usable'
-        return $badOrg
+        $script:AzDevOpsRestScopeBadOrg {
+            $badOrg = Write-AzDevOpsStepFailure -Headline 'organization URL not usable' -Hint "The organization (from `$env:$orgVariable or the active project map entry) must be a full https URL with no embedded credentials, like $orgExample"
+            return $badOrg
+        }
     }
 
     Write-Host "  OK  organization = $($scope.Org)" -ForegroundColor Green
 
-    if (-not $scope.Project) {
-        Write-Host "  X project not set" -ForegroundColor Red
-        Write-Host "    Add to `$profile: `$env:$projectVariable = 'My Project'"
+    switch ($problem) {
+        $script:AzDevOpsRestScopeNoProject {
+            $noProject = Write-AzDevOpsStepFailure -Headline 'project not set' -Hint "Add to `$profile: `$env:$projectVariable = 'My Project'"
+            return $noProject
+        }
 
-        $noProject = New-AzDevOpsStepResult -Ok $false -FailMessage 'project not set'
-        return $noProject
+        $script:AzDevOpsRestScopeBadProject {
+            $badProject = Write-AzDevOpsStepFailure -Headline 'project name not usable' -Hint "`$env:$projectVariable cannot be '$($scope.Project)'."
+            return $badProject
+        }
     }
 
     Write-Host "  OK  project = $($scope.Project)" -ForegroundColor Green
@@ -797,45 +839,55 @@ function az-Confirm-AzDevOpsSmokeQuery {
             Write-Host "    $($probe.Error)"
             Write-Host "    $fixHint"
         } else {
-            Write-Host "    Try: az boards query --wiql 'Select [System.Id] From WorkItems Where [System.AssignedTo] = @Me'"
+            Write-Host "    Try: az boards query --wiql '$($script:AzDevOpsSmokeWiql)'"
         }
 
-        return New-AzDevOpsStepResult -Ok $false -FailMessage 'smoke query failed'
+        $failed = New-AzDevOpsStepResult -Ok $false -FailMessage 'smoke query failed'
+        return $failed
     }
 
     Write-Host "  OK  Smoke test passed ($($probe.Count) items assigned to you)" -ForegroundColor Green
-    return New-AzDevOpsStepResult -Ok $true
+
+    $passed = New-AzDevOpsStepResult -Ok $true
+    return $passed
 }
 
 
 function Get-AzDevOpsConnectSteps {
-    # The ordered step descriptors az-Connect-AzDevOps runs, per transport.
-    # REST mode has no CLI, extension, or login to check: it checks the token
-    # and where it will be sent instead. Each Action is a hardcoded
-    # scriptblock invoking a known function; nothing here accepts untrusted
-    # input, so invoking it has no injection surface.
+    # The ordered step descriptors az-Connect-AzDevOps runs, per transport;
+    # the caller numbers them by position. REST mode has no CLI, extension, or
+    # login to check: it checks the token and where it will be sent instead.
+    # The project map step comes before the organization check in both lists,
+    # because picking a project there is what sets the org and project.
+    # Each Action is a hardcoded scriptblock invoking a known function; nothing
+    # here accepts untrusted input, so invoking it has no injection surface.
+    $envVarsStep    = @{ Name = 'Optional profile env vars (AZ_USER_EMAIL, AZ_AREA)'; Action = { az-Confirm-AzDevOpsEnvVars } }
+    $projectMapStep = @{ Name = 'Project map (multi-project)'; Action = { az-Confirm-AzDevOpsProjectMap } }
+    $queryFilesStep = @{ Name = 'User-machine query + field-template files'; Action = { az-Confirm-AzDevOpsQueryFiles } }
+    $smokeAction    = { az-Confirm-AzDevOpsSmokeQuery }
+
     if (Test-AzDevOpsRestTransport) {
         $restSteps = @(
-            @{ Num = 1; Name = 'Personal Access Token'; Action = { az-Confirm-AzDevOpsToken } },
-            @{ Num = 2; Name = 'Organization and project'; Action = { az-Confirm-AzDevOpsOrgProject } },
-            @{ Num = 3; Name = 'Optional profile env vars (AZ_USER_EMAIL, AZ_AREA)'; Action = { az-Confirm-AzDevOpsEnvVars } },
-            @{ Num = 4; Name = 'Project map (multi-project)'; Action = { az-Confirm-AzDevOpsProjectMap } },
-            @{ Num = 5; Name = 'User-machine query + field-template files'; Action = { az-Confirm-AzDevOpsQueryFiles } },
-            @{ Num = 6; Name = 'Smoke test (work item query over REST)'; Action = { az-Confirm-AzDevOpsSmokeQuery } }
+            @{ Name = 'Personal Access Token'; Action = { az-Confirm-AzDevOpsToken } },
+            $envVarsStep,
+            $projectMapStep,
+            @{ Name = 'Organization and project'; Action = { az-Confirm-AzDevOpsOrgProject } },
+            $queryFilesStep,
+            @{ Name = 'Smoke test (work item query over REST)'; Action = $smokeAction }
         )
 
         return $restSteps
     }
 
     $cliSteps = @(
-        @{ Num = 1; Name = 'Azure CLI'; Action = { az-Confirm-AzDevOpsCli } },
-        @{ Num = 2; Name = 'azure-devops extension'; Action = { az-Confirm-AzDevOpsExtension } },
-        @{ Num = 3; Name = 'Optional profile env vars (AZ_USER_EMAIL, AZ_AREA)'; Action = { az-Confirm-AzDevOpsEnvVars } },
-        @{ Num = 4; Name = 'Project map (multi-project)'; Action = { az-Confirm-AzDevOpsProjectMap } },
-        @{ Num = 5; Name = 'Azure login session'; Action = { az-Confirm-AzDevOpsLogin } },
-        @{ Num = 6; Name = 'Configure az devops defaults'; Action = { az-Set-AzDevOpsDefaults } },
-        @{ Num = 7; Name = 'User-machine query + field-template files'; Action = { az-Confirm-AzDevOpsQueryFiles } },
-        @{ Num = 8; Name = 'Smoke test (az boards query)'; Action = { az-Confirm-AzDevOpsSmokeQuery } }
+        @{ Name = 'Azure CLI'; Action = { az-Confirm-AzDevOpsCli } },
+        @{ Name = 'azure-devops extension'; Action = { az-Confirm-AzDevOpsExtension } },
+        $envVarsStep,
+        $projectMapStep,
+        @{ Name = 'Azure login session'; Action = { az-Confirm-AzDevOpsLogin } },
+        @{ Name = 'Configure az devops defaults'; Action = { az-Set-AzDevOpsDefaults } },
+        $queryFilesStep,
+        @{ Name = 'Smoke test (az boards query)'; Action = $smokeAction }
     )
 
     return $cliSteps
@@ -859,13 +911,17 @@ function az-Connect-AzDevOps {
 
     $steps = Get-AzDevOpsConnectSteps
 
+    $stepNumber = 0
+
     foreach ($step in $steps) {
+        $stepNumber++
+
         Write-Host ""
-        Write-Host "Step $($step.Num) of $($steps.Count) - $($step.Name)" -ForegroundColor White
+        Write-Host "Step $stepNumber of $($steps.Count) - $($step.Name)" -ForegroundColor White
         $result = & $step.Action
         if (-not $result.Ok) {
             Write-Host ""
-            Write-Host "NOT READY - blocked at step $($step.Num): $($result.FailMessage)" -ForegroundColor Red
+            Write-Host "NOT READY - blocked at step ${stepNumber}: $($result.FailMessage)" -ForegroundColor Red
             return
         }
     }

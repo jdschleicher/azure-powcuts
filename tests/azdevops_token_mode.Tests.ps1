@@ -51,6 +51,10 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
             $script:QueryStatus  = $StatusCode
             $script:QueryContent = $Content
         }
+
+        function Set-TestQueryRejected {
+            Set-TestQueryResponse -StatusCode 401 -Content '{"message":"denied"}'
+        }
     }
 
     AfterAll {
@@ -125,7 +129,8 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
             $text = Get-TestHostText
 
             $text | Should -Match 'Step 1 of 6 - Personal Access Token'
-            $text | Should -Match 'Step 2 of 6 - Organization and project'
+            $text | Should -Match 'Step 3 of 6 - Project map'
+            $text | Should -Match 'Step 4 of 6 - Organization and project'
             $text | Should -Match 'Step 6 of 6 - Smoke test'
             $text | Should -Match 'READY - Azure DevOps connection verified \(org=https://dev.azure.com/contoso project=Project ABC\)'
             $text | Should -Not -Match 'NOT READY'
@@ -154,22 +159,65 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
-        It 'stops at step 2 when <Case>' -ForEach @(
-            @{ Case = 'the organization is not set'; Org = '';                              Project = 'P'; Expected = 'organization not set' }
-            @{ Case = 'the organization is plain http'; Org = 'http://dev.azure.com/contoso'; Project = 'P'; Expected = 'organization URL not usable' }
-            @{ Case = 'the project is not set';       Org = 'https://dev.azure.com/contoso'; Project = '';  Expected = 'project not set' }
+        It 'stops at step 4 when <Case>' -ForEach @(
+            @{ Case = 'the organization is not set';    Org = '';                              Project = 'P';  Expected = 'organization not set' }
+            @{ Case = 'the organization is plain http'; Org = 'http://dev.azure.com/contoso';  Project = 'P';  Expected = 'organization URL not usable' }
+            @{ Case = 'the project is not set';         Org = 'https://dev.azure.com/contoso'; Project = '';   Expected = 'project not set' }
+            @{ Case = 'the project is a dot segment';   Org = 'https://dev.azure.com/contoso'; Project = '..'; Expected = 'project name not usable' }
         ) {
             $env:AZ_DEVOPS_ORG = $Org
             $env:AZ_PROJECT    = $Project
 
             az-Connect-AzDevOps
 
-            (Get-TestHostText) | Should -Match "NOT READY - blocked at step 2: $Expected"
+            (Get-TestHostText) | Should -Match "NOT READY - blocked at step 4: $Expected"
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'never echoes an organization URL that carries credentials' {
+            $env:AZ_DEVOPS_ORG = 'https://someone:other-secret@dev.azure.com/contoso'
+
+            az-Connect-AzDevOps
+
+            $text = Get-TestHostText
+
+            $text | Should -Match 'organization URL not usable'
+            $text | Should -Not -Match 'other-secret'
+        }
+
+        It 'takes the organization and project from the project map step when the env vars are unset' {
+            $env:AZ_DEVOPS_ORG = $null
+            $env:AZ_PROJECT    = $null
+
+            # Stands in for the picker: choosing a project hydrates the env vars.
+            Mock az-Confirm-AzDevOpsProjectMap {
+                $env:AZ_DEVOPS_ORG = 'https://dev.azure.com/fabrikam'
+                $env:AZ_PROJECT    = 'Picked'
+
+                New-AzDevOpsStepResult -Ok $true
+            }
+
+            az-Connect-AzDevOps
+
+            $text = Get-TestHostText
+
+            $text | Should -Match 'organization = https://dev.azure.com/fabrikam'
+            $text | Should -Match 'READY - Azure DevOps connection verified \(org=https://dev.azure.com/fabrikam project=Picked\)'
+        }
+
+        It 'points at the organization and project when the smoke query answers 404' {
+            Set-TestQueryResponse -StatusCode 404 -Content '{"message":"TF200016: The following project does not exist: Project ABC."}'
+
+            az-Connect-AzDevOps
+
+            $text = Get-TestHostText
+
+            $text | Should -Match 'TF200016'
+            $text | Should -Match 'check the organization URL in \$env:AZ_DEVOPS_ORG and the project name in \$env:AZ_PROJECT'
+        }
+
         It 'shows the server message and the scope hint when the smoke query is rejected' {
-            Set-TestQueryResponse -StatusCode 401 -Content '{"message":"denied"}'
+            Set-TestQueryRejected
 
             az-Connect-AzDevOps
 
@@ -187,10 +235,18 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
 
             $steps = Get-AzDevOpsConnectSteps
 
-            $steps.Count | Should -Be 8
-            $steps[0].Name | Should -Be 'Azure CLI'
-            $steps[4].Name | Should -Be 'Azure login session'
-            $steps[7].Name | Should -Be 'Smoke test (az boards query)'
+            $names = $steps | ForEach-Object { $_.Name }
+
+            $names | Should -Be @(
+                'Azure CLI'
+                'azure-devops extension'
+                'Optional profile env vars (AZ_USER_EMAIL, AZ_AREA)'
+                'Project map (multi-project)'
+                'Azure login session'
+                'Configure az devops defaults'
+                'User-machine query + field-template files'
+                'Smoke test (az boards query)'
+            )
         }
     }
 
@@ -214,7 +270,7 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
         }
 
         It 'is false and silent when the token is rejected' {
-            Set-TestQueryResponse -StatusCode 401 -Content '{"message":"denied"}'
+            Set-TestQueryRejected
 
             az-Test-AzDevOpsAuth | Should -BeFalse
 
@@ -248,7 +304,7 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
         }
 
         It 'aborts a read command when the token is rejected' {
-            Set-TestQueryResponse -StatusCode 401 -Content '{"message":"denied"}'
+            Set-TestQueryRejected
 
             Assert-AzDevOpsAuthOrAbort -CommandName 'az-Sync-AzDevOpsCache' | Should -BeFalse
 
@@ -307,7 +363,7 @@ Describe 'Azure DevOps token mode: setup and diagnostics' {
 
             az-Use-AzDevOpsProject -Name 'Other'
 
-            (Get-TestHostText) | Should -Match 'az CLI not on PATH'
+            (Get-TestHostText) | Should -Match "az CLI not on PATH - 'az devops configure' skipped"
         }
     }
 }

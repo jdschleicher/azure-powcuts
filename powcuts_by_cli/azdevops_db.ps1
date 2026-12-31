@@ -375,6 +375,14 @@ $script:AzDevOpsRestScopeWorkItems      = 'Work Items (Read)'
 $script:AzDevOpsRestScopeProjectTeam    = 'Project and Team (Read)'
 $script:AzDevOpsRestScopeIdentity       = 'Identity (Read)'
 $script:AzDevOpsRestScopeWorkItemsWrite = 'Work Items (Read & write)'
+
+# Problem codes from Get-AzDevOpsRestScopeProblem.
+$script:AzDevOpsRestScopeNoOrg      = 'NoOrg'
+$script:AzDevOpsRestScopeBadOrg     = 'BadOrg'
+$script:AzDevOpsRestScopeNoProject  = 'NoProject'
+$script:AzDevOpsRestScopeBadProject = 'BadProject'
+
+$script:AzDevOpsOrgUrlExample = 'https://dev.azure.com/myorg'
 $script:AzDevOpsRestWorkItemsPath       = '_apis/wit/workitems'
 $script:AzDevOpsRestPatchContentType    = 'application/json-patch+json'
 $script:AzDevOpsRestPatchAddOperation   = 'add'
@@ -724,6 +732,43 @@ function Resolve-AzDevOpsRestTarget {
 }
 
 
+function Get-AzDevOpsRestScopeProblem {
+    # The first thing wrong with a REST scope ({ Org; Project }), as one of the
+    # $script:AzDevOpsRestScope* problem codes, or '' when it is usable. Shared
+    # by the transport's refusal and the setup step so they cannot disagree.
+    param(
+        [Parameter(Mandatory)] $Scope,
+        [bool] $NeedsProject = $true
+    )
+
+    if (-not $Scope.Org) {
+        return $script:AzDevOpsRestScopeNoOrg
+    }
+
+    $isOrgUsable = Test-AzDevOpsRestOrgUrl -Org $Scope.Org
+    if (-not $isOrgUsable) {
+        return $script:AzDevOpsRestScopeBadOrg
+    }
+
+    if (-not $NeedsProject) {
+        return ''
+    }
+
+    if (-not $Scope.Project) {
+        return $script:AzDevOpsRestScopeNoProject
+    }
+
+    # EscapeDataString leaves dots alone, so a project of '..' would climb out
+    # of the organization whether it rides in the path or as its own segment.
+    $dotSegments = @('.', '..')
+    if ($dotSegments -contains $Scope.Project) {
+        return $script:AzDevOpsRestScopeBadProject
+    }
+
+    return ''
+}
+
+
 function Get-AzDevOpsRestRefusalMessage {
     # Returns the one-line hint for the first precondition that fails, or ''
     # when the call may go ahead. Checked in order: transport on, token set,
@@ -753,26 +798,27 @@ function Get-AzDevOpsRestRefusalMessage {
         return "No token - set `$env:$tokenVariable to an Azure DevOps Personal Access Token."
     }
 
-    if (-not $Scope.Org) {
-        return "No organization - set `$env:$orgVariable (for example https://dev.azure.com/myorg) or run az-Use-AzDevOpsProject."
-    }
-
-    $isOrgUsable = Test-AzDevOpsRestOrgUrl -Org $Scope.Org
-    if (-not $isOrgUsable) {
-        return "The organization in `$env:$orgVariable must be a full https URL with no embedded credentials, like https://dev.azure.com/myorg - the token is only sent over https."
-    }
-
+    $orgExample   = $script:AzDevOpsOrgUrlExample
     $namesProject = $Path.Contains($script:AzDevOpsRestProjectPlaceholder)
     $needsProject = (-not $OrganizationScoped) -or $namesProject
-    if ($needsProject -and -not $Scope.Project) {
-        return "No project - set `$env:$projectVariable or run az-Use-AzDevOpsProject."
-    }
+    $scopeProblem = Get-AzDevOpsRestScopeProblem -Scope $Scope -NeedsProject $needsProject
 
-    # EscapeDataString leaves dots alone, so a project of '..' would climb out
-    # of the organization whether it rides in the path or as its own segment.
-    $dotSegments = @('.', '..')
-    if ($needsProject -and ($dotSegments -contains $Scope.Project)) {
-        return "The project in `$env:$projectVariable cannot be '$($Scope.Project)'."
+    switch ($scopeProblem) {
+        $script:AzDevOpsRestScopeNoOrg {
+            return "No organization - set `$env:$orgVariable (for example $orgExample) or run az-Use-AzDevOpsProject."
+        }
+
+        $script:AzDevOpsRestScopeBadOrg {
+            return "The organization in `$env:$orgVariable must be a full https URL with no embedded credentials, like $orgExample - the token is only sent over https."
+        }
+
+        $script:AzDevOpsRestScopeNoProject {
+            return "No project - set `$env:$projectVariable or run az-Use-AzDevOpsProject."
+        }
+
+        $script:AzDevOpsRestScopeBadProject {
+            return "The project in `$env:$projectVariable cannot be '$($Scope.Project)'."
+        }
     }
 
     if (-not $Target.Org) {
@@ -834,7 +880,10 @@ function Get-AzDevOpsRestStatusHint {
 
     $statusUnauthorized = 401
     $statusForbidden    = 403
+    $statusNotFound     = 404
     $tokenVariable      = $script:AzDevOpsRestTokenEnvVar
+    $orgVariable        = $script:AzDevOpsOrgEnvVar
+    $projectVariable    = $script:AzDevOpsProjectEnvVar
 
     if ($IsSignInPage) {
         return "Azure DevOps answered with its sign-in page - the token in `$env:$tokenVariable is invalid, expired, or missing a scope this call needs."
@@ -847,6 +896,10 @@ function Get-AzDevOpsRestStatusHint {
 
         $statusForbidden {
             return "The token in `$env:$tokenVariable was accepted but its account is not permitted to do this (project permission, token scope, or an organization access policy)."
+        }
+
+        $statusNotFound {
+            return "Not found - check the organization URL in `$env:$orgVariable and the project name in `$env:$projectVariable. A project the token's account cannot see answers this way too."
         }
 
         default {

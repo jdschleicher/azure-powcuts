@@ -596,7 +596,7 @@ function az-Use-AzDevOpsProject {
                 Write-Host "     $($configured.Output)" -ForegroundColor Yellow
             }
         } elseif (-not $Quiet) {
-            Write-Host "  !  az CLI not on PATH - `az devops configure` skipped." -ForegroundColor Yellow
+            Write-Host "  !  az CLI not on PATH - 'az devops configure' skipped." -ForegroundColor Yellow
         }
     }
 

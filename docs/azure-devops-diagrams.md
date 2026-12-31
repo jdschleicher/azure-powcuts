@@ -239,16 +239,16 @@ flowchart TD
 
 ### Token mode (`$env:AZ_DEVOPS_TRANSPORT = 'rest'`)
 
-No CLI, extension, or login step: the token and where it will be sent are checked instead, and nothing offers to install or sign in. Steps 3 to 5 are the same functions as CLI steps 3, 4, and 7.
+No CLI, extension, or login step: the token and where it will be sent are checked instead, and nothing offers to install or sign in. Steps 2, 3, and 5 are the same functions as CLI steps 3, 4, and 7. The project map step runs before the organization check because picking a project there is what sets the organization and project.
 
 ```mermaid
 flowchart TD
     Start([az-Connect-AzDevOps]) --> Steps["Get-AzDevOpsConnectSteps<br/>Test-AzDevOpsRestTransport = true"] --> R1
 
     R1["Step 1 — az-Confirm-AzDevOpsToken<br/>uses Test-AzDevOpsTransportPresent<br/>fail: Get-AzDevOpsTokenMissingHint"]
-    R2["Step 2 — az-Confirm-AzDevOpsOrgProject<br/>Get-AzDevOpsRestScope + Test-AzDevOpsRestOrgUrl<br/>($env:AZ_DEVOPS_ORG / $env:AZ_PROJECT or the project map)"]
-    R3["Step 3 — az-Confirm-AzDevOpsEnvVars"]
-    R4["Step 4 — az-Confirm-AzDevOpsProjectMap"]
+    R2["Step 2 — az-Confirm-AzDevOpsEnvVars"]
+    R3["Step 3 — az-Confirm-AzDevOpsProjectMap<br/>+ optional az-Use-AzDevOpsProject prompt"]
+    R4["Step 4 — az-Confirm-AzDevOpsOrgProject<br/>Get-AzDevOpsRestScope + Get-AzDevOpsRestScopeProblem<br/>($env:AZ_DEVOPS_ORG / $env:AZ_PROJECT or the project map)"]
     R5["Step 5 — az-Confirm-AzDevOpsQueryFiles"]
     R6["Step 6 — az-Confirm-AzDevOpsSmokeQuery<br/>Invoke-AzDevOpsSmokeProbe over REST<br/>fail: server message + Get-AzDevOpsAuthFixHint"]
 
@@ -263,8 +263,8 @@ flowchart TD
     R6 -- Ok --> Ready
 
     R1 -- "no token (no request sent)" --> NotReady
-    R2 -- "org or project missing / not https" --> NotReady
-    R4 -- fail --> NotReady
+    R3 -- fail --> NotReady
+    R4 -- "org or project missing / not usable" --> NotReady
     R5 -- fail --> NotReady
     R6 -- "rejected (scope, expiry)" --> NotReady
 
@@ -923,6 +923,8 @@ graph LR
     CTok[az-Confirm-AzDevOpsToken]:::priv
     COrg[az-Confirm-AzDevOpsOrgProject]:::priv
     TokHint[Get-AzDevOpsTokenMissingHint]:::priv
+    StepFail[Write-AzDevOpsStepFailure]:::priv
+    ScopeProblem[Get-AzDevOpsRestScopeProblem]:::priv
     AuthLive[Test-AzDevOpsAuthLive]:::priv
     SmokeProbe[Invoke-AzDevOpsSmokeProbe]:::priv
     StepRes[New-AzDevOpsStepResult]:::priv
@@ -1296,6 +1298,9 @@ graph LR
     C5 -.REST mode.-> COrg
     C6 --> AuthFixHint
     CTok & COrg --> StepRes
+    CTok & COrg --> StepFail --> StepRes
+    COrg --> ScopeProblem --> RestOrgOk
+    RestRefusal --> ScopeProblem
     C1 & C2 & C3 & CMap & C4 & C5 & C6 & C7 --> StepRes
     C2 & C4 --> YN
     CMap --> MapDef

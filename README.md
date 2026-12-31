@@ -268,7 +268,7 @@ The Azure DevOps shortcuts can talk to the Azure DevOps REST API directly with a
 
 ### 1. Create the token
 
-In Azure DevOps, open **User settings → Personal access tokens → New Token**, pick the organization, set an expiry, and choose **Custom defined** scopes:
+In Azure DevOps, open **User settings → Personal access tokens → New Token**. Pick the one organization you use (not **All accessible organizations**), set an expiry, and choose **Custom defined** scopes:
 
 | Scope (as the token page names it) | Needed for |
 |---|---|
@@ -276,26 +276,43 @@ In Azure DevOps, open **User settings → Personal access tokens → New Token**
 | Project and Team: Read | The team roster behind @-mentions (`az-Sync-AzDevOpsTeam`) |
 | Identity: Read | Looking up a teammate by email when tagging |
 
-A read-only setup needs only Work Items: Read. A command that hits a missing scope says which one it needed.
+Project and Team and Identity are hidden until you click **Show all scopes** at the bottom of the scope list.
+
+A read-only setup needs only Work Items: Read. A command that hits a missing scope says which one it needed. Tokens expire; when yours does, commands report that the token was rejected — create a new one and update wherever you store it.
 
 ### 2. Set the variables
 
-```powershell
-$env:AZ_DEVOPS_TRANSPORT  = 'rest'                           # turns token mode on
-$env:AZURE_DEVOPS_EXT_PAT = '<your token>'                   # the same variable az itself honors
-$env:AZ_DEVOPS_ORG        = 'https://dev.azure.com/myorg'    # full https URL
-$env:AZ_PROJECT           = 'My Project'
-```
-
-`AZ_DEVOPS_TRANSPORT`, `AZ_DEVOPS_ORG`, and `AZ_PROJECT` are safe to keep in `$profile`. Treat the token like a password: don't commit it, and prefer not to leave it in `$profile` as plain text. Set it for the session, or read it from a secret store when the shell starts:
+These three are safe to keep in `$profile`:
 
 ```powershell
-# One time: Install-Module Microsoft.PowerShell.SecretManagement, register a vault, then
-#           Set-Secret -Name AzDevOpsPat
-$env:AZURE_DEVOPS_EXT_PAT = Get-Secret -Name AzDevOpsPat -AsPlainText
+$env:AZ_DEVOPS_TRANSPORT = 'rest'                           # turns token mode on
+$env:AZ_DEVOPS_ORG       = 'https://dev.azure.com/myorg'    # full https URL
+$env:AZ_PROJECT          = 'My Project'
 ```
 
-The token is only ever sent to the organization URL over https, and is never written to the cache, printed, or sent to the daily viewer page. If you use a `$global:AzDevOpsProjectMap`, `az-Use-AzDevOpsProject` sets `AZ_DEVOPS_ORG` and `AZ_PROJECT` for you.
+The token goes in `$env:AZURE_DEVOPS_EXT_PAT` (the same variable `az` itself honors). Treat it like a password: don't commit it, don't leave it in `$profile` as plain text, and don't paste it into a command line, because the line lands in your PSReadLine history file. To set it for one session, let PowerShell prompt for it:
+
+```powershell
+$env:AZURE_DEVOPS_EXT_PAT = Read-Host 'Azure DevOps token' -MaskInput
+```
+
+To have it ready in every terminal, keep it in a secret store and read it from `$profile`:
+
+```powershell
+# One time:
+Install-Module Microsoft.PowerShell.SecretManagement, Microsoft.PowerShell.SecretStore
+Register-SecretVault -Name LocalStore -ModuleName Microsoft.PowerShell.SecretStore -DefaultVault
+Set-Secret -Name AzDevOpsPat          # prompts for the token; nothing is echoed
+
+# In $profile:
+if (-not $env:AZURE_DEVOPS_EXT_PAT) {
+    $env:AZURE_DEVOPS_EXT_PAT = Get-Secret -Name AzDevOpsPat -AsPlainText
+}
+```
+
+The vault asks for its password once per new terminal. Keep the `if` guard: the silent background sync runs in a hidden PowerShell that loads `$profile` too, and it already inherits the token, so without the guard it would wait on a password prompt nobody can see.
+
+The token is sent only over https to your organization URL (and to its Azure DevOps identity host for teammate lookup). It is never written to the cache, printed, or sent to the daily viewer page. Like any environment variable, it is visible to every program started from that terminal. If you use a `$global:AzDevOpsProjectMap`, `az-Use-AzDevOpsProject` sets `AZ_DEVOPS_ORG` and `AZ_PROJECT` for you.
 
 ### 3. Check it
 
@@ -303,7 +320,7 @@ The token is only ever sent to the organization URL over https, and is never wri
 az-Connect-AzDevOps
 ```
 
-In token mode this runs six checks instead of eight (token set, organization and project, optional env vars, project map, query files, smoke query over REST) and never offers to install the CLI or run `az login`. `az-Test-AzDevOpsAuth` gives the same answer as a plain `True` / `False`.
+In token mode this runs six checks instead of eight (token set, optional env vars, project map, organization and project, query files, smoke query over REST) and never offers to install the CLI or run `az login`. `az-Test-AzDevOpsAuth` gives the same answer as a plain `True` / `False`.
 
 ### Good to know
 
@@ -311,8 +328,9 @@ In token mode this runs six checks instead of eight (token set, organization and
 - **`az-Initialize-AzurePowcuts` (`pwsh ./setup.ps1`) still uses the Azure CLI.** In token mode, set the variables above by hand.
 - **The Azure Resource Viewer and `az-Show-Az*` commands still need `az`.** Token mode covers Azure DevOps only.
 - **No token set?** Each command prints which variable to set and stops without making a request.
+- **Can't create a token, or it is rejected from some networks?** Your organization may restrict Personal Access Tokens (who can create them, how long they last, or where they can be used from). Ask an Azure DevOps administrator; token mode cannot work around those policies.
 
-To go back, remove `$env:AZ_DEVOPS_TRANSPORT` (or set it to anything but `rest`).
+To go back to the Azure CLI, remove both `$env:AZ_DEVOPS_TRANSPORT` and `$env:AZURE_DEVOPS_EXT_PAT` — while the token variable is set, `az` uses it instead of your `az login`. If you switched projects while in token mode, run `az-Use-AzDevOpsProject <name>` once afterwards: project switches in token mode don't update the `az devops configure` defaults that the CLI path reads.
 
 ***
 
@@ -350,7 +368,7 @@ In a fresh PowerShell terminal:
 az-Connect-AzDevOps
 ```
 
-This walks through eight checks (Azure CLI present, `azure-devops` extension installed, env vars set, project map valid, `az login` session active, `az devops` defaults configured, user-machine WIQL query files seeded, smoke `az boards query` succeeds) and prints a clear `READY` or `NOT READY` verdict at the end. It will offer to install the extension and run `az login` for you if either is missing. In [token mode](#token-mode) it runs six checks instead: the token, the organization and project, and the same env var, project map, query file, and smoke query checks, with no Azure CLI involved.
+This walks through eight checks (Azure CLI present, `azure-devops` extension installed, env vars set, project map valid, `az login` session active, `az devops` defaults configured, user-machine WIQL query files seeded, smoke `az boards query` succeeds) and prints a clear `READY` or `NOT READY` verdict at the end. It will offer to install the extension and run `az login` for you if either is missing. In [token mode](#token-mode) it runs six checks instead: the token, the same env var and project map checks, the organization and project, then the query file and smoke query checks, with no Azure CLI involved.
 
 After `az-Connect-AzDevOps` reports `READY` once, the read/sync commands (`az-Sync-AzDevOpsCache`, the schema commands) use the silent `az-Test-AzDevOpsAuth` check at startup to confirm the environment is still good before they hit the cache. The result is cached in-session for a few minutes so the check isn't repeated on every command. The `az-New-AzDevOps*` creators skip that live check entirely — they only confirm the `az` CLI is on PATH (or, in token mode, that a token is set) and let the create call itself surface any auth problem, so creating a work item makes no extra `az` round-trip beyond the create and parent-link.
 
