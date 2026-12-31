@@ -252,7 +252,7 @@ Used by the read/sync callers (`az-Sync-AzDevOpsCache`, `az-Initialize-AzDevOpsS
 
 ```mermaid
 flowchart TD
-    Start([az-Test-AzDevOpsAuth]) --> A{Test-AzDevOpsCliPresent?}
+    Start([az-Test-AzDevOpsAuth]) --> A{"Test-AzDevOpsTransportPresent?<br/>CLI mode: Test-AzDevOpsCliPresent<br/>REST mode: Get-AzDevOpsRestToken set"}
     A -- no --> F([return $false])
     A -- yes --> C{Invoke-AzDevOpsSmokeQuery<br/>returns count?}
     C -- $null --> F
@@ -265,6 +265,8 @@ flowchart TD
 ```
 
 Skipped on purpose: `Test-AzDevOpsExtensionInstalled` and `Test-AzDevOpsLoggedIn`. The smoke `az boards query` call already exercises both transitively, and a single failing query is faster + more authoritative than three individual probes. Env vars are no longer probed here either — `AZ_DEVOPS_ORG` / `AZ_PROJECT` were retired in favor of `az devops configure --defaults`, so the smoke query alone is sufficient.
+
+With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`. The `-SkipLiveProbe` gate the creators use is the exception: the write wrappers still call `az`, so it requires `Test-AzDevOpsCliPresent` in either mode and explains why with `Get-AzDevOpsWriteGateHint`.
 
 ---
 
@@ -669,7 +671,7 @@ flowchart TD
     C1 -- yes --> Skip([return — no-op])
     C1 -- no --> C2{AZ_DEVOPS_NO_AUTOSYNC set?}
     C2 -- yes --> Skip
-    C2 -- no --> C3{az present?}
+    C2 -- no --> C3{"Test-AzDevOpsTransportPresent?<br/>(az on PATH, or a REST token set)"}
     C3 -- no --> Skip
     C3 -- yes --> C4{cache stale or missing?}
     C4 -- no --> Skip
@@ -884,6 +886,9 @@ graph LR
 
     %% Diagnostic helpers
     TCli[Test-AzDevOpsCliPresent]:::priv
+    TTransport[Test-AzDevOpsTransportPresent]:::priv
+    AuthFixHint[Get-AzDevOpsAuthFixHint]:::priv
+    WriteGateHint[Get-AzDevOpsWriteGateHint]:::priv
     TExt[Test-AzDevOpsExtensionInstalled]:::priv
     TLog[Test-AzDevOpsLoggedIn]:::priv
     TSmoke[Invoke-AzDevOpsSmokeQuery]:::priv
@@ -962,6 +967,23 @@ graph LR
     RestSignIn[Test-AzDevOpsRestSignInPage]:::priv
     RestErrText[Format-AzDevOpsRestErrorText]:::priv
     RestStatusLbl[Get-AzDevOpsRestStatusLabel]:::priv
+    RestResolveScope[Resolve-AzDevOpsRestScope]:::priv
+    RestIdentityOrg[Get-AzDevOpsRestIdentityOrgUrl]:::priv
+    RestTarget[Resolve-AzDevOpsRestTarget]:::priv
+
+    %% REST read paths (azdevops_db.ps1)
+    IsRest[Test-AzDevOpsRestTransport]:::priv
+    BoardsRest[Invoke-AzDevOpsBoardsQueryRest]:::priv
+    RestQueryIds[Get-AzDevOpsRestQueryIdList]:::priv
+    RestQueryFields[Get-AzDevOpsRestQueryFieldList]:::priv
+    RestBatch[Get-AzDevOpsRestWorkItemBatch]:::priv
+    RestArrayJson[ConvertTo-AzDevOpsRestArrayJson]:::priv
+    RestRows[Get-AzDevOpsRestWorkItemRows]:::priv
+    RestTeamRes[Get-AzDevOpsRestTeamResource]:::priv
+    RestRead[Read-AzDevOpsRestResult]:::priv
+    RestArrayEnv[New-AzDevOpsRestArrayEnvelope]:::priv
+    RestParseFail[New-AzDevOpsRestParseFailure]:::priv
+    ParseResult[ConvertFrom-AzDevOpsAzJsonResult]:::priv
 
     %% Query echo helpers (azdevops_db.ps1)
     CmdDisp[Format-AzDevOpsCommandDisplay]:::priv
@@ -1221,7 +1243,13 @@ graph LR
     CMap --> ActCfg
     CMap --> UseProj
 
-    TestAuth --> TCli
+    TestAuth --> TTransport
+    TTransport --> TCli
+    TTransport --> IsRest
+    TTransport --> RestToken
+    AuthAbort -- "-SkipLiveProbe (writes still need az)" --> TCli
+    AuthAbort --> WriteGateHint --> IsRest
+    AuthAbort --> AuthFixHint --> IsRest
     TestAuth --> TEnv
     TestAuth --> TSmoke
     TSmoke --> Az
@@ -1292,9 +1320,10 @@ graph LR
     AzJson --> Envelope
     RestJson --> Transport
     RestJson --> RestToken
-    RestJson --> RestScope --> ActCfg
+    RestJson --> RestResolveScope --> RestScope --> ActCfg
     RestJson --> RestRefusal
     RestRefusal --> RestOrgOk
+    RestJson --> RestTarget --> RestIdentityOrg --> RestOrgOk
     RestRefusal --> RestPathOk
     RestJson --> RestFail --> EchoLn
     RestFail --> Envelope
@@ -1314,6 +1343,41 @@ graph LR
     RestErrText --> RestErrMsg
     RestErrText --> RestMask
     RestJson --> Envelope
+
+    IsRest --> Transport
+    Boards -.REST mode.-> BoardsRest
+    BoardsRest -- "POST _apis/wit/wiql" --> RestJson
+    BoardsRest --> RestRead
+    BoardsRest --> RestQueryIds
+    BoardsRest --> RestQueryFields
+    BoardsRest --> RestRows
+    RestRows -- "per 200 ids" --> RestBatch
+    RestBatch -- "POST _apis/wit/workitemsbatch" --> RestJson
+    RestRows --> RestRead
+    RestRows --> RestArrayEnv
+    RestRead --> ParseResult
+    RestRead --> RestParseFail --> RestFail
+    RestArrayEnv --> RestArrayJson
+    RestArrayEnv --> Envelope
+    ClassList -. "REST mode: GET _apis/wit/classificationnodes/{Iterations|Areas}" .-> RestJson
+    GetWorkItem -. "REST mode: GET _apis/wit/workitems/{id}" .-> RestJson
+    WITypeDef -. "REST mode: GET _apis/wit/workitemtypes/{type}" .-> RestJson
+    Identity -. "REST mode: GET vssps _apis/identities" .-> RestJson
+    UWTeamList -. "REST mode: teams" .-> RestTeamRes
+    UWTeamMembers -. "REST mode: teams/{team}/members" .-> RestTeamRes
+    RestTeamRes -- "GET _apis/projects/{project}/teams..., paged by $skip" --> RestJson
+    RestTeamRes --> RestRead
+    RestTeamRes --> RestArrayEnv
+    Boards --> IsRest
+    ClassList --> IsRest
+    GetWorkItem --> IsRest
+    WITypeDef --> IsRest
+    Identity --> IsRest
+    UWTeamList --> IsRest
+    UWTeamMembers --> IsRest
+    ConfDef --> IsRest
+    ConfDef -.REST mode.-> RestScope
+    ConfDef --> RestOrgOk
     InvokeDS --> Stderr1
     InvokeDS --> DStatus
     InvokeDS --> StderrW --> LogFn
@@ -1324,7 +1388,7 @@ graph LR
     Status --> StatusRows --> ShowRows
     BgSync --> AutoChild
     BgSync --> AutoOptOut
-    BgSync --> TCli
+    BgSync --> TTransport
     BgSync --> Age
     BgSync --> AutoLockPath --> Paths
     BgSync --> AutoLockActive --> AutoLockTtl
