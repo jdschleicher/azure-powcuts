@@ -122,6 +122,16 @@ function Get-AzDevOpsAuthFixHint {
 }
 
 
+function Get-AzDevOpsWriteGateHint {
+    # What to tell the user when a write command finds no az CLI, per transport.
+    if (Test-AzDevOpsRestTransport) {
+        return 'REST mode covers reads only - creating and updating work items still needs the az CLI.'
+    }
+
+    return 'Run az-Connect-AzDevOps.'
+}
+
+
 function Test-AzDevOpsExtensionInstalled {
     $name = az extension list --query "[?name=='azure-devops'].name" -o tsv 2>$null
     return ($LASTEXITCODE -eq 0 -and $name -eq 'azure-devops')
@@ -215,9 +225,11 @@ function Assert-AzDevOpsAuthOrAbort {
     # immediately follows is itself the authoritative auth check - a separate
     # upfront probe is a redundant network round-trip there. With the switch a
     # valid auth memo still short-circuits to $true; when the memo is stale the
-    # gate only confirms the az CLI is on PATH - or, in REST mode, that a token
-    # is set - (a local lookup, no az process) and trusts the create to surface any auth error via its own
-    # STEP FAILED path. Read/sync commands omit the switch and keep failing fast.
+    # gate only confirms the az CLI is on PATH (a local Get-Command lookup, no
+    # az process) and trusts the create to surface any auth error via its own
+    # STEP FAILED path. That holds in REST mode too: the write wrappers still
+    # call az, so a token alone must not open this gate. Read/sync commands
+    # omit the switch and keep failing fast.
     param(
         [Parameter(Mandatory)] [string] $CommandName,
         [switch] $SkipLiveProbe
@@ -228,15 +240,9 @@ function Assert-AzDevOpsAuthOrAbort {
     }
 
     if ($SkipLiveProbe) {
-        if (-not (Test-AzDevOpsTransportPresent)) {
-            $missing = if (Test-AzDevOpsRestTransport) {
-                'no REST token is set'
-            } else {
-                'az CLI not found on PATH'
-            }
-
-            $fixHint = Get-AzDevOpsAuthFixHint
-            Write-Host "$CommandName aborted - $missing. $fixHint" -ForegroundColor Red
+        if (-not (Test-AzDevOpsCliPresent)) {
+            $writeHint = Get-AzDevOpsWriteGateHint
+            Write-Host "$CommandName aborted - az CLI not found on PATH. $writeHint" -ForegroundColor Red
             return $false
         }
 

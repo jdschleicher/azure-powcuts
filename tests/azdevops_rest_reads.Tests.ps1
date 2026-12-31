@@ -44,6 +44,12 @@ Describe 'Azure DevOps REST read paths' {
             return $response
         }
 
+        function Add-TestRequest {
+            param($Uri, $Method, $Body)
+
+            $script:Requests.Add([PSCustomObject]@{ Uri = $Uri.OriginalString; Method = "$Method"; Body = $Body })
+        }
+
         function Get-TestRequestBodyText {
             param($Request)
 
@@ -71,7 +77,7 @@ Describe 'Azure DevOps REST read paths' {
             $script:WiqlResponse = '{"queryType":"flat","columns":' + $Columns + ',"workItems":[' + ($refs -join ',') + ']}'
 
             Mock Invoke-WebRequest {
-                $script:Requests.Add([PSCustomObject]@{ Uri = $Uri.OriginalString; Method = "$Method"; Body = $Body })
+                Add-TestRequest -Uri $Uri -Method $Method -Body $Body
 
                 if ("$Uri" -like '*/_apis/wit/wiql*') {
                     return New-TestResponse -Content $script:WiqlResponse
@@ -111,7 +117,7 @@ Describe 'Azure DevOps REST read paths' {
         }
 
         Mock Invoke-WebRequest {
-            $script:Requests.Add([PSCustomObject]@{ Uri = $Uri.OriginalString; Method = "$Method"; Body = $Body })
+            Add-TestRequest -Uri $Uri -Method $Method -Body $Body
             New-TestResponse
         }
     }
@@ -213,7 +219,7 @@ Describe 'Azure DevOps REST read paths' {
 
         It 'fetches the link targets of a WorkItemLinks query once each' {
             Mock Invoke-WebRequest {
-                $script:Requests.Add([PSCustomObject]@{ Uri = $Uri.OriginalString; Method = "$Method"; Body = $Body })
+                Add-TestRequest -Uri $Uri -Method $Method -Body $Body
 
                 if ("$Uri" -like '*/_apis/wit/wiql*') {
                     return New-TestResponse -Content '{"queryType":"tree","columns":[{"referenceName":"System.Id"}],"workItemRelations":[{"target":{"id":5}},{"source":{"id":5},"target":{"id":6}},{"source":{"id":5},"target":{"id":6}}]}'
@@ -263,7 +269,7 @@ Describe 'Azure DevOps REST read paths' {
             $result.Json | Should -BeNullOrEmpty
         }
 
-        It 'fails cleanly when the WIQL response is a JSON object' {
+        It 'fails cleanly when the WIQL response is not JSON' {
             Mock Invoke-WebRequest {
                 New-TestResponse -Content 'not json'
             }
@@ -341,6 +347,16 @@ Describe 'Azure DevOps REST read paths' {
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
 
+        It 'names the Identity scope when the token is rejected' {
+            Mock Invoke-WebRequest {
+                New-TestResponse -StatusCode 401 -Content '{"message":"denied"}'
+            }
+
+            $result = Get-AzDevOpsIdentity -Query 'ada'
+
+            $result.Error | Should -Match 'Identity \(Read\)'
+        }
+
         It 'keeps a query with URL characters inside the filter value' {
             $null = Get-AzDevOpsIdentity -Query 'a&b=c#d/../e'
 
@@ -353,13 +369,13 @@ Describe 'Azure DevOps REST read paths' {
 
         It 'unwraps the team list to the bare array az prints' {
             Mock Invoke-WebRequest {
-                $script:Requests.Add([PSCustomObject]@{ Uri = $Uri.OriginalString; Method = "$Method"; Body = $Body })
+                Add-TestRequest -Uri $Uri -Method $Method -Body $Body
                 New-TestResponse -Content '{"count":2,"value":[{"id":"t1","name":"Alpha","description":"a"},{"id":"t2","name":"Beta"}]}'
             }
 
             $result = Get-AzDevOpsTeamList
 
-            $script:Requests[0].Uri | Should -Be 'https://dev.azure.com/contoso/_apis/projects/Project%20ABC/teams?$top=100&api-version=7.1'
+            $script:Requests[0].Uri | Should -Be 'https://dev.azure.com/contoso/_apis/projects/Project%20ABC/teams?$top=100&$skip=0&api-version=7.1'
 
             $teams = @($result.Json | ConvertFrom-Json)
             $teams.Count | Should -Be 2
@@ -375,6 +391,58 @@ Describe 'Azure DevOps REST read paths' {
             $result = Get-AzDevOpsTeamList
 
             $result.Json.TrimStart() | Should -Match '^\['
+        }
+
+        It 'keeps paging until a short page, so a roster past 100 is not cut short' {
+            Mock Invoke-WebRequest {
+                Add-TestRequest -Uri $Uri -Method $Method -Body $Body
+
+                $size = if ($Uri.OriginalString -like '*$skip=200*') {
+                    30
+                } else {
+                    100
+                }
+
+                $teams = 1..$size | ForEach-Object { '{"id":"t","name":"Team"}' }
+                New-TestResponse -Content ('{"count":' + $size + ',"value":[' + ($teams -join ',') + ']}')
+            }
+
+            $result = Get-AzDevOpsTeamList
+
+            @($result.Json | ConvertFrom-Json).Count | Should -Be 230
+            $script:Requests.Count | Should -Be 3
+            $script:Requests[1].Uri | Should -Match '\$top=100&\$skip=100&'
+        }
+
+        It 'stops paging at the page cap when every page comes back full' {
+            Mock Invoke-WebRequest {
+                $teams = 1..100 | ForEach-Object { '{"id":"t"}' }
+                New-TestResponse -Content ('{"count":100,"value":[' + ($teams -join ',') + ']}')
+            }
+
+            $null = Get-AzDevOpsTeamList
+
+            Should -Invoke Invoke-WebRequest -Times 50 -Exactly
+        }
+
+        It 'fails when a 2xx body has no value array' {
+            Mock Invoke-WebRequest {
+                New-TestResponse -Content '{"unexpected":true}'
+            }
+
+            $result = Get-AzDevOpsTeamList
+
+            $result.ExitCode | Should -Not -Be 0
+        }
+
+        It 'names the token scope the call needs when the token is rejected' {
+            Mock Invoke-WebRequest {
+                New-TestResponse -StatusCode 401 -Content '{"message":"denied"}'
+            }
+
+            $result = Get-AzDevOpsTeamList
+
+            $result.Error | Should -Match 'Project and Team \(Read\)'
         }
 
         It 'refuses when no project is known' {
@@ -403,13 +471,13 @@ Describe 'Azure DevOps REST read paths' {
 
         It 'unwraps the members of the escaped team' {
             Mock Invoke-WebRequest {
-                $script:Requests.Add([PSCustomObject]@{ Uri = $Uri.OriginalString; Method = "$Method"; Body = $Body })
+                Add-TestRequest -Uri $Uri -Method $Method -Body $Body
                 New-TestResponse -Content '{"count":1,"value":[{"identity":{"id":"guid-1","displayName":"Ada","uniqueName":"ada@contoso.com"},"isTeamAdmin":true}]}'
             }
 
             $result = Get-AzDevOpsTeamMemberList -Team 'Core Team/A'
 
-            $script:Requests[0].Uri | Should -Be 'https://dev.azure.com/contoso/_apis/projects/Project%20ABC/teams/Core%20Team%2FA/members?$top=100&api-version=7.1'
+            $script:Requests[0].Uri | Should -Be 'https://dev.azure.com/contoso/_apis/projects/Project%20ABC/teams/Core%20Team%2FA/members?$top=100&$skip=0&api-version=7.1'
 
             $members = @($result.Json | ConvertFrom-Json)
             $members.Count | Should -Be 1
@@ -456,6 +524,15 @@ Describe 'Azure DevOps REST read paths' {
 
     Context 'Get-AzDevOpsConfiguredDefaults' {
 
+        It 'blanks an organization URL that carries credentials' {
+            $env:AZ_DEVOPS_ORG = 'https://user:hunter2@dev.azure.com/contoso'
+
+            $defaults = Get-AzDevOpsConfiguredDefaults
+
+            $defaults.Org | Should -BeNullOrEmpty
+            $defaults.Project | Should -Be $script:TestProject
+        }
+
         It 'returns the REST scope without calling az' {
             $global:AzDevOpsCachedConfiguredDefaults = [PSCustomObject]@{ Org = 'https://stale'; Project = 'Stale' }
 
@@ -470,14 +547,48 @@ Describe 'Azure DevOps REST read paths' {
         }
     }
 
-    Context 'the project placeholder' {
+    Context 'dot segments cannot move a call out of the organization' {
 
-        It 'refuses a project name that would climb out of the path' {
-            $env:AZ_PROJECT = '..'
+        It 'refuses project "<Name>" in a placeholder path' -ForEach @(
+            @{ Name = '..' }
+            @{ Name = '.' }
+        ) {
+            $env:AZ_PROJECT = $Name
 
             $result = Get-AzDevOpsTeamList
 
             $result.ExitCode | Should -Not -Be 0
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'refuses project "<Name>" as the project segment' -ForEach @(
+            @{ Name = '..' }
+            @{ Name = '.' }
+        ) {
+            $env:AZ_PROJECT = $Name
+
+            $result = Get-AzDevOpsWorkItemTypeDefinition -Type 'Bug'
+
+            $result.ExitCode | Should -Not -Be 0
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'refuses a -Project override of ".."' {
+            $result = Get-AzDevOpsClassificationList -Kind 'Area' -Organization 'https://dev.azure.com/fabrikam' -Project '..'
+
+            $result.ExitCode | Should -Not -Be 0
+            Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'refuses a team or type named "<Name>"' -ForEach @(
+            @{ Name = '..' }
+            @{ Name = '.' }
+        ) {
+            $teamResult = Get-AzDevOpsTeamMemberList -Team $Name
+            $typeResult = Get-AzDevOpsWorkItemTypeDefinition -Type $Name
+
+            $teamResult.ExitCode | Should -Not -Be 0
+            $typeResult.ExitCode | Should -Not -Be 0
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
         }
     }
@@ -537,13 +648,23 @@ Describe 'Azure DevOps REST read paths' {
             $printed | Should -Not -Match 'az-Connect-AzDevOps'
         }
 
-        It 'lets a write gate through on a token alone' {
+        It 'keeps the write gate shut on a token alone - writes still need az' {
             Mock Test-AzDevOpsCliPresent {
                 $false
             }
 
-            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeTrue
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeFalse
+
+            ($script:HostLines -join "`n") | Should -Match 'REST mode covers reads only'
             Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+        }
+
+        It 'opens the write gate in REST mode when az is on PATH' {
+            Mock Test-AzDevOpsCliPresent {
+                $true
+            }
+
+            Assert-AzDevOpsAuthOrAbort -CommandName 'az-New-AzDevOpsUserStory' -SkipLiveProbe | Should -BeTrue
         }
     }
 

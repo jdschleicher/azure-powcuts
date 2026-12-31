@@ -108,9 +108,17 @@ function Get-AzDevOpsConfiguredDefaults {
     # In REST mode there is no `az` to ask: the org and project come from the
     # env vars / active project map entry instead, and are not cached so a
     # project switch is picked up immediately.
-    $transport = Get-AzDevOpsTransport
-    if ($transport -eq $script:AzDevOpsTransportRest) {
+    #
+    # An org URL the REST transport would refuse (plain http, or carrying
+    # user:password@) is blanked, so it is never echoed or built into a link.
+    if (Test-AzDevOpsRestTransport) {
         $restScope = Get-AzDevOpsRestScope
+
+        $isOrgUsable = Test-AzDevOpsRestOrgUrl -Org $restScope.Org
+        if (-not $isOrgUsable) {
+            $restScope.Org = ''
+        }
+
         return $restScope
     }
 
@@ -349,17 +357,23 @@ $script:AzDevOpsRestStatusSignInPage = 203   # Azure DevOps answers a bad token 
 $script:AzDevOpsRestTimeoutSeconds   = 60
 $script:AzDevOpsRestErrorTextLimit   = 300   # cap for a non-JSON error body (an HTML page) copied into Error
 $script:AzDevOpsRestApiVersionKey    = 'api-version'
-$script:AzDevOpsRestProjectPlaceholder = '{project}'   # swapped for the escaped project name in an org-scoped path
-$script:AzDevOpsRestServiceCore      = 'Core'
-$script:AzDevOpsRestServiceIdentity  = 'Identity'
-$script:AzDevOpsRestCloudHost        = 'dev.azure.com'
-$script:AzDevOpsRestLegacyHostSuffix = '.visualstudio.com'
-$script:AzDevOpsRestIdentityPrefix   = 'vssps'         # the identity service's host label
-$script:AzDevOpsRestIdentityApiVersion = '7.1-preview.1'
-$script:AzDevOpsRestWorkItemBatchSize  = 200           # the workitemsbatch endpoint's per-request ceiling
-$script:AzDevOpsRestListPageSize     = 100             # what `az devops team list` / `list-member` return by default
-$script:AzDevOpsRestJsonDepth        = 30
-$script:AzDevOpsRestEmptyArrayJson   = '[]'
+$script:AzDevOpsRestProjectPlaceholder  = '{project}'       # swapped for the escaped project name in an org-scoped path
+$script:AzDevOpsRestServiceCore         = 'Core'
+$script:AzDevOpsRestServiceIdentity     = 'Identity'
+$script:AzDevOpsRestCloudHost           = 'dev.azure.com'
+$script:AzDevOpsRestLegacyHostSuffix    = '.visualstudio.com'
+$script:AzDevOpsRestIdentityPrefix      = 'vssps'           # the identity service's host label
+$script:AzDevOpsRestIdentityApiVersion  = '7.1-preview.1'
+$script:AzDevOpsRestIdentitySearchFilter = 'searchFilter=General'   # matches name, email, and alias
+$script:AzDevOpsRestWorkItemBatchSize   = 200               # the workitemsbatch endpoint's per-request ceiling
+$script:AzDevOpsRestListPageSize        = 100               # rows per page of a team or member list
+$script:AzDevOpsRestListMaxPages        = 50                # stop paging here even if every page came back full
+$script:AzDevOpsRestJsonDepth           = 30                # past the deepest work item / team payload, so nothing is truncated to a type name
+$script:AzDevOpsRestEmptyArrayJson      = '[]'
+$script:AzDevOpsRestValueProperty       = 'value'           # the array a REST list response wraps its rows in
+$script:AzDevOpsRestScopeWorkItems      = 'Work Items (Read)'
+$script:AzDevOpsRestScopeProjectTeam    = 'Project and Team (Read)'
+$script:AzDevOpsRestScopeIdentity       = 'Identity (Read)'
 
 
 function Get-AzDevOpsTransport {
@@ -373,6 +387,14 @@ function Get-AzDevOpsTransport {
     }
 
     return $script:AzDevOpsTransportCli
+}
+
+
+function Test-AzDevOpsRestTransport {
+    $transport = Get-AzDevOpsTransport
+    $isRest    = $transport -eq $script:AzDevOpsTransportRest
+
+    return $isRest
 }
 
 
@@ -513,11 +535,11 @@ function Test-AzDevOpsRestOrgUrl {
 function Test-AzDevOpsRestPath {
     # True when $Path is safe to append to <org>/<project>/. A '..' segment
     # would climb out of that prefix into another org or project on the same
-    # host, and a '#' would silently drop the rest of the URL, api-version
+    # host (and a '.' segment silently collapses into its neighbour), and a '#' would silently drop the rest of the URL, api-version
     # included. Callers must EscapeDataString any id or name they interpolate.
     param([Parameter(Mandatory)] [string] $Path)
 
-    $parentSegment  = '..'
+    $dotSegments    = @('.', '..')
     $fragmentMarker = '#'
     $segmentPattern = '[/\\?&]'
 
@@ -526,7 +548,8 @@ function Test-AzDevOpsRestPath {
     }
 
     $segments   = $Path -split $segmentPattern
-    $isClimbing = $segments -contains $parentSegment
+    $climbing   = @($segments | Where-Object { $dotSegments -contains $_ })
+    $isClimbing = $climbing.Count -gt 0
     $isUsable   = -not $isClimbing
 
     return $isUsable
@@ -629,19 +652,57 @@ function Join-AzDevOpsRestUrl {
 }
 
 
+function Resolve-AzDevOpsRestTarget {
+    # Where one call goes, worked out once so the values that are checked are
+    # the values that are sent: Org (the service's base URL - '' when the
+    # identity host cannot be derived), ProjectSegment ('' for an org-scoped
+    # call), and Path with '{project}' swapped for the escaped project name.
+    param(
+        [Parameter(Mandatory)] $Scope,
+        [Parameter(Mandatory)] [string] $Path,
+        [bool] $OrganizationScoped,
+        [string] $Service = $script:AzDevOpsRestServiceCore
+    )
+
+    $org = if ($Service -eq $script:AzDevOpsRestServiceIdentity) {
+        Get-AzDevOpsRestIdentityOrgUrl -Org $Scope.Org
+    } else {
+        $Scope.Org
+    }
+
+    $projectSegment = if ($OrganizationScoped) {
+        ''
+    } else {
+        $Scope.Project
+    }
+
+    $escapedProject = [uri]::EscapeDataString($Scope.Project)
+    $resolvedPath   = $Path.Replace($script:AzDevOpsRestProjectPlaceholder, $escapedProject)
+
+    $target = [PSCustomObject]@{
+        Org            = $org
+        ProjectSegment = $projectSegment
+        Path           = $resolvedPath
+    }
+
+    return $target
+}
+
+
 function Get-AzDevOpsRestRefusalMessage {
     # Returns the one-line hint for the first precondition that fails, or ''
     # when the call may go ahead. Checked in order: transport on, token set,
-    # organization known and https, project known (unless org-scoped and not
-    # named in the path), identity host derivable (identity service only),
-    # path stays inside the org/project prefix.
+    # organization known and https, project known and not a dot segment (unless
+    # org-scoped and not named in the path), service host derivable, resolved
+    # path stays inside the org/project prefix. $Target is the resolved
+    # destination from Resolve-AzDevOpsRestTarget - the same one that is sent.
     param(
         [Parameter(Mandatory)] [string] $Transport,
         [AllowEmptyString()] [string] $Token,
         [Parameter(Mandatory)] $Scope,
         [Parameter(Mandatory)] [string] $Path,
-        [bool] $OrganizationScoped,
-        [string] $Service = $script:AzDevOpsRestServiceCore
+        [Parameter(Mandatory)] $Target,
+        [bool] $OrganizationScoped
     )
 
     $transportVariable = $script:AzDevOpsTransportEnvVar
@@ -666,25 +727,26 @@ function Get-AzDevOpsRestRefusalMessage {
         return "The organization in `$env:$orgVariable must be a full https URL with no embedded credentials, like https://dev.azure.com/myorg - the token is only sent over https."
     }
 
-    $namesProject  = $Path.Contains($script:AzDevOpsRestProjectPlaceholder)
-    $needsProject  = (-not $OrganizationScoped) -or $namesProject
+    $namesProject = $Path.Contains($script:AzDevOpsRestProjectPlaceholder)
+    $needsProject = (-not $OrganizationScoped) -or $namesProject
     if ($needsProject -and -not $Scope.Project) {
         return "No project - set `$env:$projectVariable or run az-Use-AzDevOpsProject."
     }
 
-    if ($Service -eq $script:AzDevOpsRestServiceIdentity) {
-        $identityOrg = Get-AzDevOpsRestIdentityOrgUrl -Org $Scope.Org
-        if (-not $identityOrg) {
-            return "Identity search over REST needs an organization on dev.azure.com or <name>.visualstudio.com - '$($Scope.Org)' is neither."
-        }
+    # EscapeDataString leaves dots alone, so a project of '..' would climb out
+    # of the organization whether it rides in the path or as its own segment.
+    $dotSegments = @('.', '..')
+    if ($needsProject -and ($dotSegments -contains $Scope.Project)) {
+        return "The project in `$env:$projectVariable cannot be '$($Scope.Project)'."
     }
 
-    $escapedProject = [uri]::EscapeDataString("$($Scope.Project)")
-    $resolvedPath   = $Path.Replace($script:AzDevOpsRestProjectPlaceholder, $escapedProject)
+    if (-not $Target.Org) {
+        return "Identity search over REST works with Azure DevOps Services only - the organization must be on dev.azure.com or <name>.visualstudio.com, and '$($Scope.Org)' is neither."
+    }
 
-    $isPathUsable = Test-AzDevOpsRestPath -Path $resolvedPath
+    $isPathUsable = Test-AzDevOpsRestPath -Path $Target.Path
     if (-not $isPathUsable) {
-        return "Refusing REST path '$Path' - it must not contain '..' segments or '#'."
+        return "Refusing REST path '$Path' - it must not contain '.' or '..' segments or '#'."
     }
 
     return ''
@@ -740,7 +802,7 @@ function Get-AzDevOpsRestStatusHint {
     $tokenVariable      = $script:AzDevOpsRestTokenEnvVar
 
     if ($IsSignInPage) {
-        return "Azure DevOps answered with its sign-in page - the token in `$env:$tokenVariable is invalid or expired."
+        return "Azure DevOps answered with its sign-in page - the token in `$env:$tokenVariable is invalid, expired, or missing a scope this call needs."
     }
 
     switch ($StatusCode) {
@@ -949,6 +1011,8 @@ function Invoke-AzDevOpsRestJson {
     # (e.g. '_apis/projects/{project}/teams'); it is swapped for the escaped
     # project name. -Organization / -Project override the session scope.
     # -Service Identity sends the call to the organization's vssps host.
+    # -RequiredScope names the token scope the call needs; it is added to the
+    # hint when the token is rejected.
     param(
         [Parameter(Mandatory)] [ValidateSet('GET', 'POST', 'PATCH', 'PUT', 'DELETE')] [string] $Method,
         [Parameter(Mandatory)] [string] $Path,
@@ -958,37 +1022,24 @@ function Invoke-AzDevOpsRestJson {
         [switch] $OrganizationScoped,
         [string] $Organization,
         [string] $Project,
-        [ValidateSet('Core', 'Identity')] [string] $Service = 'Core'
+        [ValidateSet('Core', 'Identity')] [string] $Service = $script:AzDevOpsRestServiceCore,
+        [string] $RequiredScope
     )
 
     $transport = Get-AzDevOpsTransport
     $token     = Get-AzDevOpsRestToken
     $scope     = Resolve-AzDevOpsRestScope -Organization $Organization -Project $Project
+    $target    = Resolve-AzDevOpsRestTarget -Scope $scope -Path $Path -OrganizationScoped $OrganizationScoped.IsPresent -Service $Service
 
-    $refusal = Get-AzDevOpsRestRefusalMessage -Transport $transport -Token $token -Scope $scope -Path $Path -OrganizationScoped $OrganizationScoped.IsPresent -Service $Service
+    $refusal = Get-AzDevOpsRestRefusalMessage -Transport $transport -Token $token -Scope $scope -Path $Path -Target $target -OrganizationScoped $OrganizationScoped.IsPresent
     if ($refusal) {
         $failure = New-AzDevOpsRestFailure -Message $refusal
 
         return $failure
     }
 
-    $projectSegment = if ($OrganizationScoped) {
-        ''
-    } else {
-        $scope.Project
-    }
-
-    $serviceOrg = if ($Service -eq $script:AzDevOpsRestServiceIdentity) {
-        Get-AzDevOpsRestIdentityOrgUrl -Org $scope.Org
-    } else {
-        $scope.Org
-    }
-
-    $escapedProject = [uri]::EscapeDataString($scope.Project)
-    $resolvedPath   = $Path.Replace($script:AzDevOpsRestProjectPlaceholder, $escapedProject)
-
-    $url      = Join-AzDevOpsRestUrl -Org $serviceOrg -Project $projectSegment -Path $resolvedPath -ApiVersion $ApiVersion
-    $headline = "$Method $($Path.Split('?')[0])"
+    $url      = Join-AzDevOpsRestUrl -Org $target.Org -Project $target.ProjectSegment -Path $target.Path -ApiVersion $ApiVersion
+    $headline = "$Method $($target.Path.Split('?')[0])"
 
     $commandDisplay = Hide-AzDevOpsRestSecret -Text "$Method $url" -Token $token
     Write-AzDevOpsQueryEcho -Message $commandDisplay -Color 'DarkCyan'
@@ -1035,6 +1086,10 @@ function Invoke-AzDevOpsRestJson {
     }
 
     $statusHint = Get-AzDevOpsRestStatusHint -StatusCode $statusCode -IsSignInPage $isSignInPage
+    if ($statusHint -and $RequiredScope) {
+        $statusHint = "$statusHint This call needs the '$RequiredScope' token scope."
+    }
+
     if ($statusHint) {
         Write-AzDevOpsQueryEcho -Message $statusHint -Color 'Yellow'
     }
@@ -1056,17 +1111,14 @@ function Invoke-AzDevOpsRestJson {
 # passes it through. Cache files are therefore the same in either mode.
 # ---------------------------------------------------------------------------
 
-function Test-AzDevOpsRestTransport {
-    $transport = Get-AzDevOpsTransport
-    $isRest    = $transport -eq $script:AzDevOpsTransportRest
-
-    return $isRest
-}
-
-
 function ConvertTo-AzDevOpsRestArrayJson {
     # Serializes $Items as a JSON array - '[]' for none and '[{...}]' for one,
     # the shapes ConvertTo-Json would otherwise collapse to '' and '{...}'.
+    #
+    # The rows were parsed with ConvertFrom-Json, which on PowerShell 7 turns
+    # ISO date strings into DateTime: 'Z' dates (what Azure DevOps sends) come
+    # back out unchanged, but a text field that happens to hold an offset
+    # timestamp ('...T10:00:00+02:00') is rewritten to its UTC equivalent.
     param([AllowNull()] [AllowEmptyCollection()] [object[]] $Items)
 
     $present = New-Object System.Collections.Generic.List[object]
@@ -1087,6 +1139,54 @@ function ConvertTo-AzDevOpsRestArrayJson {
 }
 
 
+function New-AzDevOpsRestArrayEnvelope {
+    # Success envelope whose Json is $Items as a JSON array.
+    param([AllowNull()] [AllowEmptyCollection()] [object[]] $Items)
+
+    $arrayJson = ConvertTo-AzDevOpsRestArrayJson -Items $Items
+    $envelope  = New-AzDevOpsResultEnvelope -Json $arrayJson -ErrorText '' -ExitCode $script:AzDevOpsRestSuccessExit
+
+    return $envelope
+}
+
+
+function Read-AzDevOpsRestResult {
+    # Parses a REST envelope. Returns { Parsed; Failure }: Failure is the
+    # envelope itself when the call failed, a parse-failure envelope when the
+    # body is not JSON (or lacks -RequiredProperty), and $null otherwise - so
+    # a caller needs one `if ($read.Failure) { return $read.Failure }`.
+    param(
+        [Parameter(Mandatory)] $Result,
+        [Parameter(Mandatory)] [string] $What,
+        [string] $RequiredProperty
+    )
+
+    $parsed  = $null
+    $failure = $null
+
+    if ($Result.ExitCode -ne $script:AzDevOpsRestSuccessExit) {
+        $failure = $Result
+    } else {
+        $parsed = ConvertFrom-AzDevOpsAzJsonResult -Result $Result
+
+        $isObject    = $parsed -is [System.Management.Automation.PSCustomObject]
+        $hasRequired = (-not $RequiredProperty) -or ($isObject -and $parsed.PSObject.Properties[$RequiredProperty])
+
+        if ((-not $isObject) -or (-not $hasRequired)) {
+            $parsed  = $null
+            $failure = New-AzDevOpsRestParseFailure -What $What
+        }
+    }
+
+    $read = [PSCustomObject]@{
+        Parsed  = $parsed
+        Failure = $failure
+    }
+
+    return $read
+}
+
+
 function New-AzDevOpsRestParseFailure {
     # Failure envelope for a 2xx response whose body is not the JSON we expect.
     param([Parameter(Mandatory)] [string] $What)
@@ -1097,27 +1197,46 @@ function New-AzDevOpsRestParseFailure {
 }
 
 
-function ConvertTo-AzDevOpsRestValueArrayResult {
-    # REST list endpoints answer { count, value: [...] } where `az` prints the
-    # bare array. Rewrites a successful envelope's Json to that array; a failed
-    # envelope passes through untouched.
+function Get-AzDevOpsRestTeamResource {
+    # GET _apis/projects/{project}/teams<Suffix>, a page at a time until a
+    # short page, returned as the bare array `az devops team list` /
+    # `list-member` print. az stops at its first 100 rows; this keeps going so
+    # a large project's roster is not cut short.
     param(
-        [Parameter(Mandatory)] $Result,
+        [AllowEmptyString()] [string] $Suffix,
         [Parameter(Mandatory)] [string] $What
     )
 
-    if ($Result.ExitCode -ne $script:AzDevOpsRestSuccessExit) {
-        return $Result
+    $pageSize  = $script:AzDevOpsRestListPageSize
+    $teamsPath = "_apis/projects/$($script:AzDevOpsRestProjectPlaceholder)/teams$Suffix"
+
+    $maxPages   = $script:AzDevOpsRestListMaxPages
+    $rows       = New-Object System.Collections.Generic.List[object]
+    $skip       = 0
+    $pageCount  = 0
+    $isLastPage = $false
+
+    while ((-not $isLastPage) -and ($pageCount -lt $maxPages)) {
+        $pagePath   = "$teamsPath`?`$top=$pageSize&`$skip=$skip"
+        $pageResult = Invoke-AzDevOpsRestJson -Method GET -Path $pagePath -OrganizationScoped -RequiredScope $script:AzDevOpsRestScopeProjectTeam
+
+        $read = Read-AzDevOpsRestResult -Result $pageResult -What $What -RequiredProperty $script:AzDevOpsRestValueProperty
+        if ($read.Failure) {
+            return $read.Failure
+        }
+
+        $page = @($read.Parsed.value)
+
+        foreach ($row in $page) {
+            $rows.Add($row)
+        }
+
+        $isLastPage = $page.Count -lt $pageSize
+        $skip      += $pageSize
+        $pageCount++
     }
 
-    $parsed = ConvertFrom-AzDevOpsAzJsonResult -Result $Result
-    if ($null -eq $parsed) {
-        $failure = New-AzDevOpsRestParseFailure -What $What
-        return $failure
-    }
-
-    $arrayJson = ConvertTo-AzDevOpsRestArrayJson -Items @($parsed.value)
-    $envelope  = New-AzDevOpsResultEnvelope -Json $arrayJson -ErrorText '' -ExitCode $script:AzDevOpsRestSuccessExit
+    $envelope = New-AzDevOpsRestArrayEnvelope -Items $rows
 
     return $envelope
 }
@@ -1203,9 +1322,45 @@ function Get-AzDevOpsRestWorkItemBatch {
     }
 
     $body   = ConvertTo-Json -InputObject $request -Compress
-    $result = Invoke-AzDevOpsRestJson -Method POST -Path $batchPath -Body $body -OrganizationScoped
+    $result = Invoke-AzDevOpsRestJson -Method POST -Path $batchPath -Body $body -OrganizationScoped -RequiredScope $script:AzDevOpsRestScopeWorkItems
 
     return $result
+}
+
+
+function Get-AzDevOpsRestWorkItemRows {
+    # Fetches $Ids a batch at a time and returns the array envelope of their
+    # work items in $Ids order, or the first failing envelope.
+    param(
+        [AllowEmptyCollection()] [int[]] $Ids,
+        [AllowEmptyCollection()] [string[]] $Fields
+    )
+
+    $rowsWhat  = 'work item batch'
+    $batchSize = $script:AzDevOpsRestWorkItemBatchSize
+    $rows      = New-Object System.Collections.Generic.List[object]
+
+    for ($offset = 0; $offset -lt $Ids.Count; $offset += $batchSize) {
+        $lastIndex = [Math]::Min($offset + $batchSize, $Ids.Count) - 1
+        $batchIds  = $Ids[$offset..$lastIndex]
+
+        $batchResult = Get-AzDevOpsRestWorkItemBatch -Ids $batchIds -Fields $Fields
+
+        $read = Read-AzDevOpsRestResult -Result $batchResult -What $rowsWhat -RequiredProperty $script:AzDevOpsRestValueProperty
+        if ($read.Failure) {
+            return $read.Failure
+        }
+
+        foreach ($row in @($read.Parsed.value)) {
+            if ($null -ne $row) {
+                $rows.Add($row)
+            }
+        }
+    }
+
+    $envelope = New-AzDevOpsRestArrayEnvelope -Items $rows
+
+    return $envelope
 }
 
 
@@ -1217,52 +1372,19 @@ function Invoke-AzDevOpsBoardsQueryRest {
 
     $wiqlPath = '_apis/wit/wiql'
     $wiqlWhat = 'WIQL query'
-    $rowsWhat = 'work item batch'
 
     $wiqlBody   = ConvertTo-Json -InputObject @{ query = $Wiql } -Compress
-    $wiqlResult = Invoke-AzDevOpsRestJson -Method POST -Path $wiqlPath -Body $wiqlBody
+    $wiqlResult = Invoke-AzDevOpsRestJson -Method POST -Path $wiqlPath -Body $wiqlBody -RequiredScope $script:AzDevOpsRestScopeWorkItems
 
-    if ($wiqlResult.ExitCode -ne $script:AzDevOpsRestSuccessExit) {
-        return $wiqlResult
+    $read = Read-AzDevOpsRestResult -Result $wiqlResult -What $wiqlWhat
+    if ($read.Failure) {
+        return $read.Failure
     }
 
-    $parsed = ConvertFrom-AzDevOpsAzJsonResult -Result $wiqlResult
-    if ($null -eq $parsed) {
-        $failure = New-AzDevOpsRestParseFailure -What $wiqlWhat
-        return $failure
-    }
+    $ids    = Get-AzDevOpsRestQueryIdList -Parsed $read.Parsed
+    $fields = Get-AzDevOpsRestQueryFieldList -Parsed $read.Parsed
 
-    $ids    = Get-AzDevOpsRestQueryIdList -Parsed $parsed
-    $fields = Get-AzDevOpsRestQueryFieldList -Parsed $parsed
-
-    $rows      = New-Object System.Collections.Generic.List[object]
-    $batchSize = $script:AzDevOpsRestWorkItemBatchSize
-
-    for ($offset = 0; $offset -lt $ids.Count; $offset += $batchSize) {
-        $remaining = $ids.Count - $offset
-        $take      = [Math]::Min($batchSize, $remaining)
-        $batchIds  = $ids.GetRange($offset, $take)
-
-        $batchResult = Get-AzDevOpsRestWorkItemBatch -Ids $batchIds -Fields $fields
-        if ($batchResult.ExitCode -ne $script:AzDevOpsRestSuccessExit) {
-            return $batchResult
-        }
-
-        $batch = ConvertFrom-AzDevOpsAzJsonResult -Result $batchResult
-        if ($null -eq $batch) {
-            $failure = New-AzDevOpsRestParseFailure -What $rowsWhat
-            return $failure
-        }
-
-        foreach ($row in @($batch.value)) {
-            if ($null -ne $row) {
-                $rows.Add($row)
-            }
-        }
-    }
-
-    $rowsJson = ConvertTo-AzDevOpsRestArrayJson -Items $rows
-    $envelope = New-AzDevOpsResultEnvelope -Json $rowsJson -ErrorText '' -ExitCode $script:AzDevOpsRestSuccessExit
+    $envelope = Get-AzDevOpsRestWorkItemRows -Ids $ids -Fields $fields
 
     return $envelope
 }
@@ -1310,7 +1432,7 @@ function Get-AzDevOpsClassificationList {
         $structureGroup = "${Kind}s"
         $restPath       = "_apis/wit/classificationnodes/$structureGroup`?`$depth=$Depth"
 
-        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -Organization $Organization -Project $Project
+        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -Organization $Organization -Project $Project -RequiredScope $script:AzDevOpsRestScopeWorkItems
         return $restResult
     }
 
@@ -1555,15 +1677,17 @@ function Get-AzDevOpsWorkItem {
     if (Test-AzDevOpsRestTransport) {
         # az expands everything (relations, links) unless --fields narrows the
         # item; the REST API refuses the two together, so mirror that choice.
+        $expandAllQuery = '$expand=all'
+
         $restQuery = if ($Fields) {
             $escapedFields = $Fields | ForEach-Object { [uri]::EscapeDataString($_) }
             "fields=$($escapedFields -join ',')"
         } else {
-            '$expand=all'
+            $expandAllQuery
         }
 
         $restPath   = "_apis/wit/workitems/$Id`?$restQuery"
-        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped
+        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped -RequiredScope $script:AzDevOpsRestScopeWorkItems
         return $restResult
     }
 
@@ -1593,7 +1717,7 @@ function Get-AzDevOpsWorkItemTypeDefinition {
         $escapedType = [uri]::EscapeDataString($Type)
         $restPath    = "_apis/wit/workitemtypes/$escapedType"
 
-        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath
+        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -RequiredScope $script:AzDevOpsRestScopeWorkItems
         return $restResult
     }
 
@@ -1627,15 +1751,15 @@ function Get-AzDevOpsIdentity {
     # against name, email, and alias, so one query handles either input shape.
     param([Parameter(Mandatory)] [string] $Query)
 
-    $apiVersion = $script:AzDevOpsRestIdentityApiVersion
+    $apiVersion   = $script:AzDevOpsRestIdentityApiVersion
+    $searchFilter = $script:AzDevOpsRestIdentitySearchFilter
 
     if (Test-AzDevOpsRestTransport) {
-        # The identity service has its own host (vssps), and the token needs
-        # the Identity (read) scope on top of Work Items (read).
+        # The identity service has its own host (vssps) and its own token scope.
         $escapedQuery = [uri]::EscapeDataString($Query)
-        $restPath     = "_apis/identities?searchFilter=General&filterValue=$escapedQuery"
+        $restPath     = "_apis/identities?$searchFilter&filterValue=$escapedQuery"
 
-        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped -Service $script:AzDevOpsRestServiceIdentity -ApiVersion $apiVersion
+        $restResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped -Service $script:AzDevOpsRestServiceIdentity -ApiVersion $apiVersion -RequiredScope $script:AzDevOpsRestScopeIdentity
         return $restResult
     }
 
@@ -1643,7 +1767,7 @@ function Get-AzDevOpsIdentity {
         'devops', 'invoke',
         '--area',             'ims',
         '--resource',         'Identities',
-        '--query-parameters', 'searchFilter=General', "filterValue=$Query",
+        '--query-parameters', $searchFilter, "filterValue=$Query",
         '--api-version',      $apiVersion
     )
     return $result
@@ -1656,11 +1780,9 @@ function Get-AzDevOpsTeamList {
     # the parsed JSON is an array of { id, name, description, ... }. Used by the
     # team-roster sync to let the user pick which team to tag from.
     if (Test-AzDevOpsRestTransport) {
-        $pageSize = $script:AzDevOpsRestListPageSize
-        $restPath = "_apis/projects/$($script:AzDevOpsRestProjectPlaceholder)/teams?`$top=$pageSize"
+        $teamListWhat = 'team list'
 
-        $listResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped
-        $restResult = ConvertTo-AzDevOpsRestValueArrayResult -Result $listResult -What 'team list'
+        $restResult = Get-AzDevOpsRestTeamResource -Suffix '' -What $teamListWhat
         return $restResult
     }
 
@@ -1687,12 +1809,10 @@ function Get-AzDevOpsTeamMemberList {
     param([Parameter(Mandatory)] [string] $Team)
 
     if (Test-AzDevOpsRestTransport) {
-        $pageSize    = $script:AzDevOpsRestListPageSize
-        $escapedTeam = [uri]::EscapeDataString($Team)
-        $restPath    = "_apis/projects/$($script:AzDevOpsRestProjectPlaceholder)/teams/$escapedTeam/members?`$top=$pageSize"
+        $memberListWhat = 'team member list'
+        $escapedTeam    = [uri]::EscapeDataString($Team)
 
-        $memberResult = Invoke-AzDevOpsRestJson -Method GET -Path $restPath -OrganizationScoped
-        $restResult   = ConvertTo-AzDevOpsRestValueArrayResult -Result $memberResult -What 'team member list'
+        $restResult = Get-AzDevOpsRestTeamResource -Suffix "/$escapedTeam/members" -What $memberListWhat
         return $restResult
     }
 

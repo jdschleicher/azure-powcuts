@@ -266,7 +266,7 @@ flowchart TD
 
 Skipped on purpose: `Test-AzDevOpsExtensionInstalled` and `Test-AzDevOpsLoggedIn`. The smoke `az boards query` call already exercises both transitively, and a single failing query is faster + more authoritative than three individual probes. Env vars are no longer probed here either — `AZ_DEVOPS_ORG` / `AZ_PROJECT` were retired in favor of `az devops configure --defaults`, so the smoke query alone is sufficient.
 
-With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`.
+With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`. The `-SkipLiveProbe` gate the creators use is the exception: the write wrappers still call `az`, so it requires `Test-AzDevOpsCliPresent` in either mode and explains why with `Get-AzDevOpsWriteGateHint`.
 
 ---
 
@@ -888,6 +888,7 @@ graph LR
     TCli[Test-AzDevOpsCliPresent]:::priv
     TTransport[Test-AzDevOpsTransportPresent]:::priv
     AuthFixHint[Get-AzDevOpsAuthFixHint]:::priv
+    WriteGateHint[Get-AzDevOpsWriteGateHint]:::priv
     TExt[Test-AzDevOpsExtensionInstalled]:::priv
     TLog[Test-AzDevOpsLoggedIn]:::priv
     TSmoke[Invoke-AzDevOpsSmokeQuery]:::priv
@@ -968,6 +969,7 @@ graph LR
     RestStatusLbl[Get-AzDevOpsRestStatusLabel]:::priv
     RestResolveScope[Resolve-AzDevOpsRestScope]:::priv
     RestIdentityOrg[Get-AzDevOpsRestIdentityOrgUrl]:::priv
+    RestTarget[Resolve-AzDevOpsRestTarget]:::priv
 
     %% REST read paths (azdevops_db.ps1)
     IsRest[Test-AzDevOpsRestTransport]:::priv
@@ -976,7 +978,10 @@ graph LR
     RestQueryFields[Get-AzDevOpsRestQueryFieldList]:::priv
     RestBatch[Get-AzDevOpsRestWorkItemBatch]:::priv
     RestArrayJson[ConvertTo-AzDevOpsRestArrayJson]:::priv
-    RestValueArray[ConvertTo-AzDevOpsRestValueArrayResult]:::priv
+    RestRows[Get-AzDevOpsRestWorkItemRows]:::priv
+    RestTeamRes[Get-AzDevOpsRestTeamResource]:::priv
+    RestRead[Read-AzDevOpsRestResult]:::priv
+    RestArrayEnv[New-AzDevOpsRestArrayEnvelope]:::priv
     RestParseFail[New-AzDevOpsRestParseFailure]:::priv
     ParseResult[ConvertFrom-AzDevOpsAzJsonResult]:::priv
 
@@ -1242,7 +1247,8 @@ graph LR
     TTransport --> TCli
     TTransport --> IsRest
     TTransport --> RestToken
-    AuthAbort --> TTransport
+    AuthAbort -- "-SkipLiveProbe (writes still need az)" --> TCli
+    AuthAbort --> WriteGateHint --> IsRest
     AuthAbort --> AuthFixHint --> IsRest
     TestAuth --> TEnv
     TestAuth --> TSmoke
@@ -1317,8 +1323,7 @@ graph LR
     RestJson --> RestResolveScope --> RestScope --> ActCfg
     RestJson --> RestRefusal
     RestRefusal --> RestOrgOk
-    RestRefusal --> RestIdentityOrg --> RestOrgOk
-    RestJson --> RestIdentityOrg
+    RestJson --> RestTarget --> RestIdentityOrg --> RestOrgOk
     RestRefusal --> RestPathOk
     RestJson --> RestFail --> EchoLn
     RestFail --> Envelope
@@ -1342,26 +1347,27 @@ graph LR
     IsRest --> Transport
     Boards -.REST mode.-> BoardsRest
     BoardsRest -- "POST _apis/wit/wiql" --> RestJson
-    BoardsRest --> ParseResult
+    BoardsRest --> RestRead
     BoardsRest --> RestQueryIds
     BoardsRest --> RestQueryFields
-    BoardsRest -- "per 200 ids" --> RestBatch
+    BoardsRest --> RestRows
+    RestRows -- "per 200 ids" --> RestBatch
     RestBatch -- "POST _apis/wit/workitemsbatch" --> RestJson
-    BoardsRest --> RestArrayJson
-    BoardsRest --> RestParseFail --> RestFail
-    BoardsRest --> Envelope
+    RestRows --> RestRead
+    RestRows --> RestArrayEnv
+    RestRead --> ParseResult
+    RestRead --> RestParseFail --> RestFail
+    RestArrayEnv --> RestArrayJson
+    RestArrayEnv --> Envelope
     ClassList -. "REST mode: GET _apis/wit/classificationnodes/{Iterations|Areas}" .-> RestJson
     GetWorkItem -. "REST mode: GET _apis/wit/workitems/{id}" .-> RestJson
     WITypeDef -. "REST mode: GET _apis/wit/workitemtypes/{type}" .-> RestJson
     Identity -. "REST mode: GET vssps _apis/identities" .-> RestJson
-    UWTeamList -. "REST mode: GET _apis/projects/{project}/teams" .-> RestJson
-    UWTeamMembers -. "REST mode: GET .../teams/{team}/members" .-> RestJson
-    UWTeamList --> RestValueArray
-    UWTeamMembers --> RestValueArray
-    RestValueArray --> ParseResult
-    RestValueArray --> RestArrayJson
-    RestValueArray --> RestParseFail
-    RestValueArray --> Envelope
+    UWTeamList -. "REST mode: teams" .-> RestTeamRes
+    UWTeamMembers -. "REST mode: teams/{team}/members" .-> RestTeamRes
+    RestTeamRes -- "GET _apis/projects/{project}/teams..., paged by $skip" --> RestJson
+    RestTeamRes --> RestRead
+    RestTeamRes --> RestArrayEnv
     Boards --> IsRest
     ClassList --> IsRest
     GetWorkItem --> IsRest
@@ -1369,8 +1375,9 @@ graph LR
     Identity --> IsRest
     UWTeamList --> IsRest
     UWTeamMembers --> IsRest
-    ConfDef --> Transport
+    ConfDef --> IsRest
     ConfDef -.REST mode.-> RestScope
+    ConfDef --> RestOrgOk
     InvokeDS --> Stderr1
     InvokeDS --> DStatus
     InvokeDS --> StderrW --> LogFn
