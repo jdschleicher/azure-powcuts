@@ -404,7 +404,8 @@ Describe 'Azure DevOps REST transport' {
 
             $result.ExitCode | Should -Not -Be 0
             $result.Error | Should -Match 'HTTP 404'
-            $result.Error.Length | Should -BeLessThan 400
+            $result.Error | Should -Match 'check the organization URL'
+            $result.Error.Length | Should -BeLessThan 600
             $result.Error | Should -Not -Match "`n"
         }
 
