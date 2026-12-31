@@ -197,7 +197,7 @@ flowchart LR
 
 ## 2. `az-Connect-AzDevOps` — 8-step orchestrator
 
-Thin orchestrator: a hard-coded array of step descriptors. Each step is a `Confirm-*` function that prints its own status and returns `{Ok, FailMessage}`. First failure short-circuits with `NOT READY`. Step 4 (`az-Confirm-AzDevOpsProjectMap`) is opt-in: it returns `Ok=$true` immediately when `$global:AzDevOpsProjectMap` is not defined, so single-project users skip it transparently. Step 7 (`az-Confirm-AzDevOpsQueryFiles`) seeds the three user-machine WIQL files under `~/.bashcuts-az-devops-app/config/queries/` (`epics.wiql`, `features.wiql`, `user-stories.wiql`) so subsequent `az-Sync-AzDevOpsCache` runs can build the hierarchy from customizable per-tier queries rather than an inline string.
+Thin orchestrator: runs the step descriptors `Get-AzDevOpsConnectSteps` returns for the active transport - the eight below with the `az` CLI, or the six in the token-mode diagram that follows. Each step is a `Confirm-*` function that prints its own status and returns `{Ok, FailMessage}`. First failure short-circuits with `NOT READY`. Step 4 (`az-Confirm-AzDevOpsProjectMap`) is opt-in: it returns `Ok=$true` immediately when `$global:AzDevOpsProjectMap` is not defined, so single-project users skip it transparently. Step 7 (`az-Confirm-AzDevOpsQueryFiles`) seeds the three user-machine WIQL files under `~/.bashcuts-az-devops-app/config/queries/` (`epics.wiql`, `features.wiql`, `user-stories.wiql`) so subsequent `az-Sync-AzDevOpsCache` runs can build the hierarchy from customizable per-tier queries rather than an inline string.
 
 ```mermaid
 flowchart TD
@@ -237,6 +237,41 @@ flowchart TD
     class S1,S2,S3,S4,S5,S6,S7,S8 step
 ```
 
+### Token mode (`$env:AZ_DEVOPS_TRANSPORT = 'rest'`)
+
+No CLI, extension, or login step: the token and where it will be sent are checked instead, and nothing offers to install or sign in. Steps 3 to 5 are the same functions as CLI steps 3, 4, and 7.
+
+```mermaid
+flowchart TD
+    Start([az-Connect-AzDevOps]) --> Steps["Get-AzDevOpsConnectSteps<br/>Test-AzDevOpsRestTransport = true"] --> R1
+
+    R1["Step 1 — az-Confirm-AzDevOpsToken<br/>uses Test-AzDevOpsTransportPresent<br/>fail: Get-AzDevOpsTokenMissingHint"]
+    R2["Step 2 — az-Confirm-AzDevOpsOrgProject<br/>Get-AzDevOpsRestScope + Test-AzDevOpsRestOrgUrl<br/>($env:AZ_DEVOPS_ORG / $env:AZ_PROJECT or the project map)"]
+    R3["Step 3 — az-Confirm-AzDevOpsEnvVars"]
+    R4["Step 4 — az-Confirm-AzDevOpsProjectMap"]
+    R5["Step 5 — az-Confirm-AzDevOpsQueryFiles"]
+    R6["Step 6 — az-Confirm-AzDevOpsSmokeQuery<br/>Invoke-AzDevOpsSmokeProbe over REST<br/>fail: server message + Get-AzDevOpsAuthFixHint"]
+
+    Ready([READY])
+    NotReady([NOT READY — blocked at step N])
+
+    R1 -- Ok --> R2
+    R2 -- Ok --> R3
+    R3 -- Ok --> R4
+    R4 -- Ok --> R5
+    R5 -- Ok --> R6
+    R6 -- Ok --> Ready
+
+    R1 -- "no token (no request sent)" --> NotReady
+    R2 -- "org or project missing / not https" --> NotReady
+    R4 -- fail --> NotReady
+    R5 -- fail --> NotReady
+    R6 -- "rejected (scope, expiry)" --> NotReady
+
+    classDef step fill:#1f3a5f,stroke:#4ea3ff,color:#fff
+    class R1,R2,R3,R4,R5,R6 step
+```
+
 Helpers used by every step:
 
 - `New-AzDevOpsStepResult` — builds the `{Ok, FailMessage}` PSCustomObject
@@ -248,11 +283,14 @@ Helpers used by every step:
 
 ## 3. `az-Test-AzDevOpsAuth` — silent diagnostic chain
 
-Used by the read/sync callers (`az-Sync-AzDevOpsCache`, `az-Initialize-AzDevOpsSchema`, `az-Test-AzDevOpsSchema`) at the top of every command to bail early if the environment regressed via `Assert-AzDevOpsAuthOrAbort`. No I/O — pure boolean. The `az-New-AzDevOps*` creators deliberately opt out (`Test-AzDevOpsCreateGate` → `Assert-AzDevOpsAuthOrAbort -SkipLiveProbe`): they skip this live smoke query because their own `az boards work-item create` call is the authoritative auth check, so an upfront probe would be a redundant `az` round-trip.
+Used by the read/sync callers (`az-Sync-AzDevOpsCache`, `az-Initialize-AzDevOpsSchema`, `az-Test-AzDevOpsSchema`) at the top of every command to bail early if the environment regressed via `Assert-AzDevOpsAuthOrAbort` (which calls the silent `Test-AzDevOpsAuthLive` directly and prints its own abort line). No output — pure boolean, except one hint line in REST mode when no token is set. The `az-New-AzDevOps*` creators deliberately opt out (`Test-AzDevOpsCreateGate` → `Assert-AzDevOpsAuthOrAbort -SkipLiveProbe`): they skip this live smoke query because their own `az boards work-item create` call is the authoritative auth check, so an upfront probe would be a redundant `az` round-trip.
 
 ```mermaid
 flowchart TD
-    Start([az-Test-AzDevOpsAuth]) --> A{"Test-AzDevOpsTransportPresent?<br/>CLI mode: Test-AzDevOpsCliPresent<br/>REST mode: Get-AzDevOpsRestToken set"}
+    Start([az-Test-AzDevOpsAuth]) --> H{"REST mode and no token?"}
+    H -- yes --> Hint["Write-Host Get-AzDevOpsTokenMissingHint"] --> F
+    H -- no --> Live["Test-AzDevOpsAuthLive"] --> A
+    A{"Test-AzDevOpsTransportPresent?<br/>CLI mode: Test-AzDevOpsCliPresent<br/>REST mode: Get-AzDevOpsRestToken set"}
     A -- no --> F([return $false])
     A -- yes --> C{Invoke-AzDevOpsSmokeQuery<br/>returns count?}
     C -- $null --> F
@@ -266,7 +304,7 @@ flowchart TD
 
 Skipped on purpose: `Test-AzDevOpsExtensionInstalled` and `Test-AzDevOpsLoggedIn`. The smoke `az boards query` call already exercises both transitively, and a single failing query is faster + more authoritative than three individual probes. Env vars are no longer probed here either — `AZ_DEVOPS_ORG` / `AZ_PROJECT` were retired in favor of `az devops configure --defaults`, so the smoke query alone is sufficient.
 
-With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`. The `-SkipLiveProbe` gate the creators use makes no request in either mode: it only checks `Test-AzDevOpsTransportPresent` (the `az` CLI, or a token in REST mode) and names what is missing with `Get-AzDevOpsTransportMissingReason`.
+With `$env:AZ_DEVOPS_TRANSPORT = 'rest'` the gate needs no `az`: the precondition is a token in `$env:AZURE_DEVOPS_EXT_PAT`, the smoke query runs over REST (`Invoke-AzDevOpsBoardsQueryRest`), and a failed gate prints `Get-AzDevOpsAuthFixHint` (the env vars to check) instead of pointing at `az-Connect-AzDevOps`. In either mode the gate first checks `Test-AzDevOpsTransportPresent` (the `az` CLI, or a token in REST mode) and, when it is missing, names it with `Get-AzDevOpsTransportMissingReason` and makes no request. The `-SkipLiveProbe` gate the creators use stops there: no smoke query.
 
 ---
 
@@ -881,6 +919,12 @@ graph LR
     C5[az-Set-AzDevOpsDefaults]:::priv
     C6[az-Confirm-AzDevOpsSmokeQuery]:::priv
     C7[az-Confirm-AzDevOpsQueryFiles]:::priv
+    CSteps[Get-AzDevOpsConnectSteps]:::priv
+    CTok[az-Confirm-AzDevOpsToken]:::priv
+    COrg[az-Confirm-AzDevOpsOrgProject]:::priv
+    TokHint[Get-AzDevOpsTokenMissingHint]:::priv
+    AuthLive[Test-AzDevOpsAuthLive]:::priv
+    SmokeProbe[Invoke-AzDevOpsSmokeProbe]:::priv
     StepRes[New-AzDevOpsStepResult]:::priv
     YN[Read-AzDevOpsYesNo]:::priv
 
@@ -1244,7 +1288,14 @@ graph LR
     Connect --> C4 --> TLog
     Connect --> C5
     Connect --> C7 --> QInit
-    Connect --> C6 --> TSmoke
+    Connect --> C6 --> SmokeProbe
+    Connect --> CSteps --> IsRest
+    Connect -.REST mode.-> CTok --> TTransport
+    CTok --> TokHint
+    Connect -.REST mode.-> COrg --> RestScope
+    C5 -.REST mode.-> COrg
+    C6 --> AuthFixHint
+    CTok & COrg --> StepRes
     C1 & C2 & C3 & CMap & C4 & C5 & C6 & C7 --> StepRes
     C2 & C4 --> YN
     CMap --> MapDef
@@ -1252,18 +1303,18 @@ graph LR
     CMap --> ActCfg
     CMap --> UseProj
 
-    TestAuth --> TTransport
+    TestAuth --> AuthLive --> TTransport
+    TestAuth --> TokHint
+    AuthLive --> TSmoke --> SmokeProbe
     TTransport --> TCli
     TTransport --> IsRest
     TTransport --> RestToken
     AuthAbort --> TTransport
     AuthAbort --> MissingReason --> IsRest
     AuthAbort --> AuthFixHint --> IsRest
-    TestAuth --> TEnv
-    TestAuth --> TSmoke
-    TSmoke --> Az
+    SmokeProbe --> Az
 
-    AuthAbort --> TestAuth
+    AuthAbort --> AuthLive
     Sync --> AuthAbort
     SyncAll --> AuthAbort
     SyncAll --> Sync
@@ -1830,7 +1881,8 @@ graph LR
     %% Multi-project switcher fan-out (azdevops_projects.ps1)
     UseProj --> MapDef
     UseProj --> SetEnv
-    UseProj --> Az
+    UseProj --> IsRest
+    UseProj -. "CLI mode only" .-> Az
     ShowProj --> ActName
     ShowProj --> ActCfg
     GetProjs --> MapDef
@@ -2040,11 +2092,14 @@ graph LR
     Help(["az-help"]):::pub
     HelpDetail[Show-AzDevOpsHelpDetail]:::priv
     HelpDump[Show-AzDevOpsHelpPlainDump]:::priv
+    HelpTransport[Get-AzDevOpsHelpTransportLine]:::priv
     HelpUrl[Get-AzDevOpsHelpFunctionUrl]:::priv
 
     Help --> GridAvail
     Help -.no grid.-> HelpDump
     Help --> HelpDetail
+    Help --> HelpTransport
+    HelpDump --> HelpTransport
     HelpDetail --> HelpUrl
 ```
 

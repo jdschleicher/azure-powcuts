@@ -190,6 +190,7 @@ pwsh -NoProfile -NoExit -Command ". ./azure_powcuts_home.ps1"
 │   ├── azdevops_rest.Tests.ps1         # REST transport core and token handling (HTTP mocked)
 │   ├── azdevops_rest_reads.Tests.ps1   # REST read wrappers return the same shape as az (HTTP mocked)
 │   ├── azdevops_rest_writes.Tests.ps1  # REST write wrappers send the JSON Patch az would (HTTP mocked)
+│   ├── azdevops_token_mode.Tests.ps1   # Token-mode setup, auth checks, and project switch (HTTP mocked)
 │   └── no_readonly_automatic_assignments.Tests.ps1
 ├── vscode_snippets/azure-cli.code-snippets
 └── .claude/commands/                   # Slash commands

@@ -82,7 +82,7 @@ $script:AzDevOpsHelpCatalog = @(
         File          = 'powcuts_by_cli/azdevops_auth.ps1'
         Phase         = 'Onboarding'
         Order         = 1
-        Purpose       = 'Interactive first-run auth + setup orchestrator (8 steps)'
+        Purpose       = 'Interactive first-run check: 8 steps with the az CLI, or 6 in token mode (REST transport, no az)'
         Args          = '(none)'
         Example       = 'az-Connect-AzDevOps'
         RunsBefore    = 'az-Set-AzDevOpsDefaults'
@@ -96,7 +96,7 @@ $script:AzDevOpsHelpCatalog = @(
         File          = 'powcuts_by_cli/azdevops_auth.ps1'
         Phase         = 'Onboarding'
         Order         = 2
-        Purpose       = 'Silent diagnostic chain - confirms CLI / extension / env / login OK'
+        Purpose       = 'True/False auth check - az CLI + smoke query, or the token + smoke query in token mode'
         Args          = '(none)'
         Example       = 'az-Test-AzDevOpsAuth'
         RunsBefore    = 'az-Sync-AzDevOpsCache'
@@ -110,7 +110,7 @@ $script:AzDevOpsHelpCatalog = @(
         File          = 'powcuts_by_cli/azdevops_auth.ps1'
         Phase         = 'Onboarding'
         Order         = 3
-        Purpose       = "Set 'az devops configure --defaults' org + project from env vars"
+        Purpose       = "Show the org + project in use: 'az devops configure' defaults, or the env vars in token mode"
         Args          = '(none) - reads $env:AZ_DEVOPS_ORG / $env:AZ_PROJECT'
         Example       = 'az-Set-AzDevOpsDefaults'
         RunsBefore    = 'az-Sync-AzDevOpsCache'
@@ -552,7 +552,7 @@ $script:AzDevOpsHelpCatalog = @(
         File          = 'powcuts_by_cli/azdevops_projects.ps1'
         Phase         = 'MultiProject'
         Order         = 1
-        Purpose       = 'Switch the active project for subsequent az-AzDevOps* calls (per-project cache slice)'
+        Purpose       = 'Switch the active project (env vars + per-project cache slice; also az devops defaults unless in token mode)'
         Args          = '[-Name <project>] (or interactive picker)'
         Example       = 'az-Use-AzDevOpsProject -Name "My Project"'
         RunsBefore    = 'az-Sync-AzDevOpsCache'
@@ -652,6 +652,20 @@ function Show-AzDevOpsHelpDetail {
 }
 
 
+function Get-AzDevOpsHelpTransportLine {
+    # One line naming the transport the commands will use right now, and how
+    # to get the other one.
+    $transportVariable = $script:AzDevOpsTransportEnvVar
+    $restValue         = $script:AzDevOpsTransportRest.ToLower()
+
+    if (Test-AzDevOpsRestTransport) {
+        return "Transport: token mode (REST API with a Personal Access Token). Unset `$env:$transportVariable to use the az CLI."
+    }
+
+    return "Transport: az CLI. Set `$env:$transportVariable = '$restValue' for token mode (no az needed) - see 'Token mode' in the README."
+}
+
+
 function Show-AzDevOpsHelpPlainDump {
     # Fallback for terminals without Microsoft.PowerShell.ConsoleGuiTools.
     # Prints every phase header + its functions as a Format-Table so the
@@ -659,6 +673,9 @@ function Show-AzDevOpsHelpPlainDump {
     Write-Host ''
     Write-Host 'az-help' -ForegroundColor Cyan
     Write-Host '(Out-ConsoleGridView unavailable - install Microsoft.PowerShell.ConsoleGuiTools for the interactive picker)' -ForegroundColor Yellow
+
+    $transportLine = Get-AzDevOpsHelpTransportLine
+    Write-Host $transportLine -ForegroundColor DarkGray
 
     foreach ($phase in ($script:AzDevOpsHelpPhases | Sort-Object Order)) {
         Write-Host ''
@@ -689,6 +706,9 @@ function az-help {
 
     $exitLabel = 'EXIT'
     $backLabel = '.. [Go Back]'
+
+    $transportLine = Get-AzDevOpsHelpTransportLine
+    Write-Host $transportLine -ForegroundColor DarkGray
 
     $running      = $true
     $tier         = 1

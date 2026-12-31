@@ -545,7 +545,8 @@ function az-Use-AzDevOpsProject {
     # the map entry, records the new active name in $script:ActiveAzDevOpsProject,
     # then runs `az devops configure --defaults` (skip with -SkipConfigure when
     # you only want the env vars and no `az` round-trip - useful for shell
-    # startup auto-hydrate).
+    # startup auto-hydrate). In REST mode the env vars are the whole switch:
+    # `az devops configure` is skipped without a warning.
     [CmdletBinding()]
     param(
         [Parameter(Mandatory, Position = 0)] [string] $Name,
@@ -581,7 +582,11 @@ function az-Use-AzDevOpsProject {
         Clear-AzDevOpsAuthMemo
     }
 
-    if (-not $SkipConfigure) {
+    # REST mode reads the org and project from the env vars set above, so
+    # there are no `az devops configure` defaults to write or warn about.
+    $usesAzDefaults = -not (Test-AzDevOpsRestTransport)
+
+    if ($usesAzDefaults -and -not $SkipConfigure) {
         if (Get-Command az -ErrorAction SilentlyContinue) {
             $org     = [string]$config['Org']
             $project = [string]$config['Project']

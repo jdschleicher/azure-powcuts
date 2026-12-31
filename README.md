@@ -10,6 +10,7 @@ This started inside [bashcuts](https://github.com/jdschleicher/bashcuts) and mov
 * [Install](#install)
 * [Using it with bashcuts](#with-bashcuts)
 * [Machine Setup: PowerShell Profile & Azure CLI](#machine-setup)
+  * [Token mode: Azure DevOps without the Azure CLI](#token-mode)
 * [Azure DevOps work-item shortcuts](#azure-devops)
   * [Daily viewer](#daily-viewer-local-dashboard)
 * [Azure Resource Viewer](#azure-resource-viewer)
@@ -259,6 +260,60 @@ az devops configure --defaults organization='https://dev.azure.com/myorg' projec
 
 With those seven steps done, head to [Azure DevOps work-item shortcuts](#azure-devops) to set the optional `$env:AZ_*` profile variables and run `az-Connect-AzDevOps` to confirm everything is wired up.
 
+<br>
+
+## <a name="token-mode"></a>Token mode: Azure DevOps without the Azure CLI
+
+The Azure DevOps shortcuts can talk to the Azure DevOps REST API directly with a Personal Access Token instead of shelling out to `az`. It is opt-in: with `$env:AZ_DEVOPS_TRANSPORT` unset, nothing changes and no REST call is made. In token mode you need no Azure CLI, no `azure-devops` extension, and no `az login` for the work-item commands, sync, the daily viewer, timers, or unplanned work.
+
+### 1. Create the token
+
+In Azure DevOps, open **User settings → Personal access tokens → New Token**, pick the organization, set an expiry, and choose **Custom defined** scopes:
+
+| Scope (as the token page names it) | Needed for |
+|---|---|
+| Work Items: Read & write | Sync and every view (the read half); creating, updating, commenting on, and linking work items (the write half) |
+| Project and Team: Read | The team roster behind @-mentions (`az-Sync-AzDevOpsTeam`) |
+| Identity: Read | Looking up a teammate by email when tagging |
+
+A read-only setup needs only Work Items: Read. A command that hits a missing scope says which one it needed.
+
+### 2. Set the variables
+
+```powershell
+$env:AZ_DEVOPS_TRANSPORT  = 'rest'                           # turns token mode on
+$env:AZURE_DEVOPS_EXT_PAT = '<your token>'                   # the same variable az itself honors
+$env:AZ_DEVOPS_ORG        = 'https://dev.azure.com/myorg'    # full https URL
+$env:AZ_PROJECT           = 'My Project'
+```
+
+`AZ_DEVOPS_TRANSPORT`, `AZ_DEVOPS_ORG`, and `AZ_PROJECT` are safe to keep in `$profile`. Treat the token like a password: don't commit it, and prefer not to leave it in `$profile` as plain text. Set it for the session, or read it from a secret store when the shell starts:
+
+```powershell
+# One time: Install-Module Microsoft.PowerShell.SecretManagement, register a vault, then
+#           Set-Secret -Name AzDevOpsPat
+$env:AZURE_DEVOPS_EXT_PAT = Get-Secret -Name AzDevOpsPat -AsPlainText
+```
+
+The token is only ever sent to the organization URL over https, and is never written to the cache, printed, or sent to the daily viewer page. If you use a `$global:AzDevOpsProjectMap`, `az-Use-AzDevOpsProject` sets `AZ_DEVOPS_ORG` and `AZ_PROJECT` for you.
+
+### 3. Check it
+
+```powershell
+az-Connect-AzDevOps
+```
+
+In token mode this runs six checks instead of eight (token set, organization and project, optional env vars, project map, query files, smoke query over REST) and never offers to install the CLI or run `az login`. `az-Test-AzDevOpsAuth` gives the same answer as a plain `True` / `False`.
+
+### Good to know
+
+- **Who the work items belong to.** Items are created, and comments posted, as the token's owner; new items are assigned to `$env:AZ_USER_EMAIL`. Mint the token under the same account, or the two will differ and your "assigned to me" views (which follow the token's owner) won't show them.
+- **`az-Initialize-AzurePowcuts` (`pwsh ./setup.ps1`) still uses the Azure CLI.** In token mode, set the variables above by hand.
+- **The Azure Resource Viewer and `az-Show-Az*` commands still need `az`.** Token mode covers Azure DevOps only.
+- **No token set?** Each command prints which variable to set and stops without making a request.
+
+To go back, remove `$env:AZ_DEVOPS_TRANSPORT` (or set it to anything but `rest`).
+
 ***
 
 # <a name="azure-devops"></a>Azure DevOps work-item shortcuts
@@ -270,6 +325,8 @@ PowerShell shortcuts in `powcuts_by_cli/azdevops_*.ps1` (split across `azdevops_
 ### Prerequisites
 
 The Azure CLI (`az`), the `azure-devops` extension, an active `az login` session, and your org/project defaults (`az devops configure --defaults`) all need to be in place. See **[Machine Setup: PowerShell Profile & Azure CLI](#machine-setup)** for the full from-zero walkthrough — or just run `az-Initialize-AzurePowcuts` (the command behind `pwsh ./setup.ps1`), which puts each one in place for you. `az-Connect-AzDevOps` is the check-only version: it verifies each prerequisite and offers to install the Azure CLI / the extension / start an `az login`.
+
+No Azure CLI? **[Token mode](#token-mode)** runs the same commands against the Azure DevOps REST API with a Personal Access Token.
 
 ### Optional profile environment variables
 
@@ -293,9 +350,9 @@ In a fresh PowerShell terminal:
 az-Connect-AzDevOps
 ```
 
-This walks through seven checks (Azure CLI present, `azure-devops` extension installed, env vars set, `az login` session active, `az devops` defaults configured, user-machine WIQL query files seeded, smoke `az boards query` succeeds) and prints a clear `READY` or `NOT READY` verdict at the end. It will offer to install the extension and run `az login` for you if either is missing.
+This walks through eight checks (Azure CLI present, `azure-devops` extension installed, env vars set, project map valid, `az login` session active, `az devops` defaults configured, user-machine WIQL query files seeded, smoke `az boards query` succeeds) and prints a clear `READY` or `NOT READY` verdict at the end. It will offer to install the extension and run `az login` for you if either is missing. In [token mode](#token-mode) it runs six checks instead: the token, the organization and project, and the same env var, project map, query file, and smoke query checks, with no Azure CLI involved.
 
-After `az-Connect-AzDevOps` reports `READY` once, the read/sync commands (`az-Sync-AzDevOpsCache`, the schema commands) use the silent `az-Test-AzDevOpsAuth` check at startup to confirm the environment is still good before they hit the cache. The result is cached in-session for a few minutes so the check isn't repeated on every command. The `az-New-AzDevOps*` creators skip that live check entirely — they only confirm the `az` CLI is on PATH and let the `az boards work-item create` call itself surface any auth problem, so creating a work item makes no extra `az` round-trip beyond the create and parent-link.
+After `az-Connect-AzDevOps` reports `READY` once, the read/sync commands (`az-Sync-AzDevOpsCache`, the schema commands) use the silent `az-Test-AzDevOpsAuth` check at startup to confirm the environment is still good before they hit the cache. The result is cached in-session for a few minutes so the check isn't repeated on every command. The `az-New-AzDevOps*` creators skip that live check entirely — they only confirm the `az` CLI is on PATH (or, in token mode, that a token is set) and let the create call itself surface any auth problem, so creating a work item makes no extra `az` round-trip beyond the create and parent-link.
 
 ### Customizing WIQL queries
 
